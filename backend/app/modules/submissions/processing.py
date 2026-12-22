@@ -28,15 +28,19 @@ from app.models import (
     User,
 )
 from app.modules.banlist.service import enforce_song_allowed
+from app.modules.chart_storage import (
+    enqueue_chart_storage_deletion,
+    is_extracted_storage,
+    prepare_stored_chart,
+    store_prepared_chart,
+)
 from app.modules.common import serialize_submission
-from app.modules.downloads import content_disposition
 from app.modules.guess_game.importer import (
     ArchiveParseError,
     PreparedArchive,
-    build_public_package_from_files,
     prepare_archive,
 )
-from app.modules.object_storage import get_object_store, materialized_object
+from app.modules.object_storage import materialized_object
 from app.modules.preview.service import (
     attach_preview_video_from_files,
     build_preview_core_from_files,
@@ -68,7 +72,7 @@ STAGE_MESSAGES = {
     "validating": "正在校验并解析谱面",
     "accepted": "投稿已接收，正在准备预览素材",
     "preview_core": "正在准备静态预览",
-    "public_package": "正在生成谱面下载公开包",
+    "public_package": "正在确认谱面下载文件",
     "video": "正在准备视频背景",
     "cleanup": "正在完成资源切换",
     "complete": "后台资源处理完成",
@@ -287,7 +291,7 @@ def enqueue_resource_rebuild(db: Session, row: Submission, user_id: int) -> Subm
         replace_submission_id=row.id,
         result_submission_id=row.id,
         source_storage_path=row.storage_path,
-        source_version=Path(row.storage_path).stem,
+        source_version=Path(row.storage_path).parent.name if is_extracted_storage(row.storage_path) else Path(row.storage_path).stem,
         status="queued",
         stage="accepted",
         next_attempt_at=utc_now_naive(),
@@ -498,13 +502,12 @@ def _promote_submission(
     elif not intent.is_admin and row.source_song_id is None and intent.track != "exhibition":
         raise ArchiveParseError("独立场外投稿不能改为普通或 J 投稿")
 
-    suffix = Path(intent.file_name).suffix.lower()
-    final_source = f"events/{event.id}/submissions/{row.id}/source/{uuid4().hex}{suffix}"
-    get_object_store().copy(
-        intent.object_key,
-        final_source,
-        content_type=intent.content_type,
-        content_disposition=content_disposition(intent.file_name),
+    final_source = store_prepared_chart(
+        event_id=event.id,
+        source_kind="submission",
+        source_id=row.id,
+        original_file_name=intent.file_name,
+        prepared=prepared,
     )
     row.track = intent.track
     row.file_name = intent.file_name
@@ -530,13 +533,13 @@ def _promote_submission(
     intent.result_submission_id = row.id
     job.result_submission_id = row.id
     job.source_storage_path = final_source
-    job.source_version = Path(final_source).stem
+    job.source_version = Path(final_source).parent.name
     job.accepted_at = utc_now_naive()
     job.stage = "accepted"
     db.commit()
     if old_source and old_source != final_source:
-        enqueue_storage_deletion(db, old_source)
-    if old_public:
+        enqueue_chart_storage_deletion(db, old_source, old_public)
+    elif old_public:
         enqueue_storage_deletion(db, old_public)
     db.commit()
     return row, old_source, old_public
@@ -604,34 +607,20 @@ def _publish_public_package(
     prepared: PreparedArchive,
     directory: Path,
 ) -> None:
+    del prepared, directory
     row_id = int(row.id)
-    event_id = int(row.event_id)
     expected_source = str(job.source_storage_path)
-    public_path = directory / "public.zip"
-    final_public = f"events/{event_id}/submissions/{row_id}/public/{uuid4().hex}.zip"
-    uploaded = False
     try:
-        # Attribute reads above may have opened an ORM transaction after the
-        # previous stage commit. Close it before compression and R2 transfer.
         db.commit()
-        build_public_package_from_files(public_path, prepared.files)
-        get_object_store().put_file(
-            final_public,
-            public_path,
-            content_type="application/zip",
-            content_disposition=content_disposition("chart-package.zip"),
-        )
-        uploaded = True
         current = db.get(Submission, row_id)
         if not current or current.storage_path != expected_source:
-            get_object_store().delete(final_public)
             return
         previous = current.public_storage_path
-        current.public_storage_path = final_public
-        current.public_file_size = public_path.stat().st_size
+        current.public_storage_path = None
+        current.public_file_size = None
         current.public_package_status = "ready"
         current.public_package_message = ""
-        if previous and previous != final_public:
+        if previous:
             enqueue_storage_deletion(db, previous)
         db.commit()
     except Exception:
@@ -639,14 +628,9 @@ def _publish_public_package(
         current = db.get(Submission, row_id)
         if current and current.storage_path == expected_source:
             current.public_package_status = "failed"
-            current.public_package_message = "谱面下载公开包生成失败，请联系管理员重试"
+            current.public_package_message = "谱面下载文件确认失败，请联系管理员重试"
             db.commit()
-        elif uploaded:
-            try:
-                get_object_store().delete(final_public)
-            except Exception:
-                logger.warning("Could not remove stale public package %s", final_public)
-        logger.exception("Public package failed for submission=%s job=%s", row_id, job.id)
+        logger.exception("Public download readiness failed for submission=%s job=%s", row_id, job.id)
 
 
 def _publish_video(
@@ -683,6 +667,10 @@ def _publish_video(
 
 
 def _download_and_prepare_archive(source_path: str, suffix: str, assets_dir: Path) -> tuple[PreparedArchive, int]:
+    if is_extracted_storage(source_path):
+        prepared = prepare_stored_chart(source_path, assets_dir)
+        size = sum(path.stat().st_size for path in prepared.members.values())
+        return prepared, size
     with materialized_object(source_path, suffix) as archive_path:
         size = archive_path.stat().st_size
         prepared = prepare_archive(archive_path, assets_dir)
@@ -802,13 +790,12 @@ def process_job(job_id: str) -> None:
                 _record_stage(db, job, "public_package")
                 package_started = perf_counter()
                 _publish_public_package(db, job, row, prepared, directory)
-                public_path = directory / "public.zip"
                 _record_stage(
                     db,
                     job,
                     "public_package",
                     package_started,
-                    bytes_processed=public_path.stat().st_size if public_path.exists() else 0,
+                    bytes_processed=sum(path.stat().st_size for path in prepared.members.values()),
                 )
 
                 _record_stage(db, job, "video")

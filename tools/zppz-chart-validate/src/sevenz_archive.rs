@@ -93,15 +93,18 @@ pub fn extract_sevenz(
         planned.push(("video", video));
     }
 
-    let wanted: BTreeSet<String> = planned.iter().map(|(_, name)| name.clone()).collect();
-    let kind_by_member: BTreeMap<String, &str> = planned
+    let selected_limits_by_name: BTreeMap<String, u64> = planned
         .iter()
-        .map(|(kind, name)| (name.clone(), *kind))
+        .map(|(kind, name)| (name.clone(), selected_limits(kind)))
         .collect();
+    let wanted: BTreeSet<String> = names.iter().cloned().collect();
 
     std::fs::create_dir_all(destination)?;
+    let members_root = destination.join("members");
+    std::fs::create_dir_all(&members_root)?;
     let mut files = Vec::new();
     let mut source_members = BTreeMap::new();
+    let mut members = BTreeMap::new();
     let mut remaining = wanted.clone();
 
     reader
@@ -114,27 +117,25 @@ pub fn extract_sevenz(
                 Err(_) => return Ok(true),
             };
             if !wanted.contains(&name) {
-                // Drain unwanted solid-archive data without materializing it.
                 let mut sink = std::io::sink();
                 std::io::copy(source, &mut sink)?;
                 return Ok(true);
             }
-            let kind = kind_by_member.get(&name).copied().unwrap_or("track");
-            let target_name = output_name(kind, &name);
-            let target = destination.join(&target_name);
+            let relative = PathBuf::from("members").join(&name);
+            let target = destination.join(&relative);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             let mut out = File::create(&target)?;
-            if let Err(err) = copy_limited(source, &mut out, selected_limits(kind), &name) {
+            let max_bytes = selected_limits_by_name
+                .get(&name)
+                .copied()
+                .unwrap_or(crate::limits::MAX_MEMBER_BYTES);
+            if let Err(err) = copy_limited(source, &mut out, max_bytes, &name) {
                 return Err(std::io::Error::other(err.to_string()).into());
             }
             remaining.remove(&name);
-            files.push(ExtractedFile {
-                output_name: target_name.clone(),
-                relative_path: PathBuf::from(&target_name),
-            });
-            source_members.insert(target_name, name);
+            members.insert(name, relative.to_string_lossy().replace('\\', "/"));
             Ok(true)
         })
         .map_err(map_sevenz_error)?;
@@ -146,9 +147,22 @@ pub fn extract_sevenz(
         )));
     }
 
+    for (kind, member_name) in planned {
+        let target_name = output_name(kind, &member_name);
+        let source = members_root.join(&member_name);
+        let target = destination.join(&target_name);
+        std::fs::copy(&source, &target)?;
+        files.push(ExtractedFile {
+            output_name: target_name.clone(),
+            relative_path: PathBuf::from(&target_name),
+        });
+        source_members.insert(target_name, member_name);
+    }
+
     Ok(ExtractedArchive {
         files,
         source_members,
+        members,
         has_readme,
     })
 }

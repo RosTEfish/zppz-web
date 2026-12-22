@@ -77,18 +77,39 @@ pub fn extract_zip(archive_path: &Path, destination: &Path) -> Result<ExtractedA
     }
 
     std::fs::create_dir_all(destination)?;
+    let members_root = destination.join("members");
+    std::fs::create_dir_all(&members_root)?;
     let mut files = Vec::new();
     let mut source_members = BTreeMap::new();
+    let mut members = BTreeMap::new();
+    let selected_limits_by_name: BTreeMap<String, u64> = planned
+        .iter()
+        .map(|(kind, name)| (name.clone(), selected_limits(kind)))
+        .collect();
 
-    for (kind, member_name) in planned {
-        let index = find_member_index(&mut archive, &member_name)?;
+    for member_name in by_name.keys() {
+        let index = find_member_index(&mut archive, member_name)?;
         let mut file = archive
             .by_index(index)
             .map_err(|err| ValidateError::message(format!("ZIP 压缩包解析失败: {err}")))?;
+        let relative = PathBuf::from("members").join(member_name);
+        let target = destination.join(&relative);
+        let max_bytes = selected_limits_by_name
+            .get(member_name)
+            .copied()
+            .unwrap_or(crate::limits::MAX_MEMBER_BYTES);
+        extract_reader_to_file(&mut file, &target, max_bytes, member_name)?;
+        members.insert(
+            member_name.clone(),
+            relative.to_string_lossy().replace('\\', "/"),
+        );
+    }
+
+    for (kind, member_name) in planned {
         let target_name = output_name(kind, &member_name);
+        let source = members_root.join(&member_name);
         let target = destination.join(&target_name);
-        let max_bytes = selected_limits(kind);
-        extract_reader_to_file(&mut file, &target, max_bytes, &member_name)?;
+        std::fs::copy(&source, &target)?;
         files.push(ExtractedFile {
             output_name: target_name.clone(),
             relative_path: PathBuf::from(&target_name),
@@ -99,6 +120,7 @@ pub fn extract_zip(archive_path: &Path, destination: &Path) -> Result<ExtractedA
     Ok(ExtractedArchive {
         files,
         source_members,
+        members,
         has_readme,
     })
 }

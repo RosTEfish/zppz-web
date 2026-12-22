@@ -17,6 +17,7 @@ pub struct ExtractedFile {
 pub struct ExtractedArchive {
     pub files: Vec<ExtractedFile>,
     pub source_members: BTreeMap<String, String>,
+    pub members: BTreeMap<String, String>,
     pub has_readme: bool,
 }
 
@@ -25,6 +26,7 @@ pub struct SuccessPayload {
     pub ok: bool,
     pub files: BTreeMap<String, String>,
     pub source_members: BTreeMap<String, String>,
+    pub members: BTreeMap<String, String>,
     pub has_readme: bool,
 }
 
@@ -69,6 +71,7 @@ impl ExtractedArchive {
             ok: true,
             files,
             source_members: self.source_members,
+            members: self.members,
             has_readme: self.has_readme,
         }
     }

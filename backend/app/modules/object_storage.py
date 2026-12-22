@@ -56,6 +56,32 @@ class LocalObjectStore:
     def copy(self, source_key: str, target_key: str, *, content_type: str, content_disposition: str | None = None) -> None:
         self.put_file(target_key, self._path(source_key), content_type=content_type, content_disposition=content_disposition)
 
+    def put_bytes(self, key: str, data: bytes, *, content_type: str) -> None:
+        del content_type
+        target = self._path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def get_bytes(self, key: str) -> bytes:
+        return self._path(key).read_bytes()
+
+    def list_keys(self, prefix: str) -> list[str]:
+        root = get_settings().data_dir.resolve()
+        base = (root / prefix).resolve()
+        try:
+            base.relative_to(root)
+        except ValueError:
+            return []
+        if base.is_file():
+            return [prefix.rstrip("/")]
+        if not base.exists():
+            return []
+        keys: list[str] = []
+        for path in base.rglob("*"):
+            if path.is_file():
+                keys.append(str(path.relative_to(root)).replace("\\", "/"))
+        return sorted(keys)
+
     def delete(self, key: str) -> None:
         self._path(key).unlink(missing_ok=True)
 
@@ -132,6 +158,36 @@ class R2ObjectStore:
         if content_disposition:
             args["ContentDisposition"] = content_disposition
         self.client.copy_object(**args)
+
+    def put_bytes(self, key: str, data: bytes, *, content_type: str) -> None:
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
+
+    def get_bytes(self, key: str) -> bytes:
+        response = self.client.get_object(Bucket=self.bucket, Key=key)
+        body = response["Body"]
+        try:
+            return body.read()
+        finally:
+            body.close()
+
+    def list_keys(self, prefix: str) -> list[str]:
+        keys: list[str] = []
+        token: str | None = None
+        while True:
+            kwargs = {"Bucket": self.bucket, "Prefix": prefix}
+            if token:
+                kwargs["ContinuationToken"] = token
+            response = self.client.list_objects_v2(**kwargs)
+            for item in response.get("Contents") or []:
+                key = item.get("Key")
+                if key:
+                    keys.append(str(key))
+            if not response.get("IsTruncated"):
+                break
+            token = response.get("NextContinuationToken")
+            if not token:
+                break
+        return keys
 
     def delete(self, key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=key)

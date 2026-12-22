@@ -252,10 +252,19 @@ def _backfill_readme_flags(db: Session, rows: list[Submission]) -> None:
     pending = [row for row in rows if row.has_readme is None]
     changed = False
     for row in pending:
-        suffix = Path(row.storage_path).suffix.lower()
         try:
-            with materialized_object(row.storage_path, suffix) as path:
-                row.has_readme = archive_has_readme(path)
+            from app.modules.chart_storage import is_extracted_storage, load_manifest
+
+            if is_extracted_storage(row.storage_path):
+                names = [member.name for member in load_manifest(row.storage_path).members]
+                row.has_readme = any(
+                    Path(name).name.casefold() == "readme" or Path(name).name.casefold().startswith("readme.")
+                    for name in names
+                )
+            else:
+                suffix = Path(row.storage_path).suffix.lower()
+                with materialized_object(row.storage_path, suffix) as path:
+                    row.has_readme = archive_has_readme(path)
             changed = True
         except Exception:  # noqa: S112
             continue
@@ -496,8 +505,9 @@ def _replace_submission(
 
 def _delete_submission(db: Session, row: Submission) -> None:
     storage_path, public_storage_path, cover_paths = _stage_delete_submission(db, row)
-    enqueue_storage_deletion(db, storage_path)
-    enqueue_storage_deletion(db, public_storage_path)
+    from app.modules.chart_storage import enqueue_chart_storage_deletion
+
+    enqueue_chart_storage_deletion(db, storage_path, public_storage_path)
     db.commit()
     drain_storage_deletions(db)
     delete_cover_paths(cover_paths)

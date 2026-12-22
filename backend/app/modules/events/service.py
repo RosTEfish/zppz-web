@@ -76,7 +76,7 @@ def update_current_event(db: Session, payload: EventUpdate) -> Event:
 
 
 def purge_event_public_packages(db: Session, event_id: int) -> int:
-    """Delete public download packages for an event; keep original uploads."""
+    """Delete leftover public download packages for an event; keep stored chart files."""
     rows = list(
         db.scalars(
             select(Submission).where(

@@ -59,6 +59,10 @@ def _asset_keys(bundle: PreviewBundle) -> set[str]:
     }
 
 
+def _preview_copy_keys(bundle: PreviewBundle) -> set[str]:
+    return {key for key in _asset_keys(bundle) if "/preview/" in key.replace("\\", "/")}
+
+
 def _clear_assets(bundle: PreviewBundle) -> None:
     for field in (*ASSET_FIELDS, *MIME_FIELDS):
         setattr(bundle, field, None)
@@ -139,11 +143,15 @@ def build_preview_bundle(
         source_storage_path=source_storage_path,
         force=True,
     )
-    stale_keys = _asset_keys(bundle)
+    stale_keys = _preview_copy_keys(bundle)
     created_keys: list[str] = []
     try:
         if not settings.preview_enabled:
             raise ArchiveParseError("在线预览当前未启用")
+        from app.modules.chart_storage import is_extracted_storage
+
+        if is_extracted_storage(source_storage_path):
+            return _bind_extracted_preview(db, bundle, stale_keys)
         if parsed is None:
             suffix = Path(source_storage_path).suffix.lower()
             with materialized_object(source_storage_path, suffix) as archive_path:
@@ -195,6 +203,42 @@ def build_preview_bundle(
         bundle.error_code = "preview_build_failed"
         bundle.error_message = "预览素材生成失败，请稍后重试"
         return bundle
+
+
+def _bind_extracted_preview(
+    db: Session,
+    bundle: PreviewBundle,
+    stale_keys: set[str],
+    files: dict[str, Path] | None = None,
+) -> PreviewBundle:
+    from app.modules.chart_storage import preview_keys_from_manifest
+
+    keys = preview_keys_from_manifest(bundle.source_storage_path)
+    track_name = str(keys["track_name"] or "")
+    background_name = str(keys["background_name"] or "")
+    if files is not None:
+        track_name = next((name for name in ("track.mp3", "track.ogg") if name in files), track_name)
+        background_name = next((name for name in ("bg.png", "bg.jpg", "bg.webp") if name in files), background_name)
+    if track_name != "track.mp3":
+        raise ArchiveParseError("track.ogg 当前格式暂不支持在线预览")
+    if background_name not in PREVIEW_BACKGROUND_CONTENT_TYPES:
+        raise ArchiveParseError("bg.webp 当前格式暂不支持在线预览")
+    for key in stale_keys:
+        enqueue_storage_deletion(db, key)
+    bundle.status = "ready"
+    bundle.maidata_key = keys["maidata_key"]
+    bundle.track_key = keys["track_key"]
+    bundle.background_key = keys["background_key"]
+    bundle.video_key = None
+    bundle.maidata_mime = keys["maidata_mime"]
+    bundle.track_mime = "audio/mpeg"
+    bundle.background_mime = PREVIEW_BACKGROUND_CONTENT_TYPES[background_name]
+    bundle.video_mime = None
+    bundle.video_status = "processing" if keys["video_name"] else "none"
+    bundle.video_error_message = ""
+    bundle.error_code = ""
+    bundle.error_message = ""
+    return bundle
 
 
 def _build_from_parsed(
@@ -278,7 +322,11 @@ def build_preview_core_from_files(
         source_storage_path=source_storage_path,
         force=True,
     )
-    stale_keys = _asset_keys(bundle)
+    stale_keys = _preview_copy_keys(bundle)
+    from app.modules.chart_storage import is_extracted_storage
+
+    if is_extracted_storage(source_storage_path):
+        return _bind_extracted_preview(db, bundle, stale_keys, files=files)
     track_name = next((name for name in ("track.mp3", "track.ogg") if name in files), "")
     background_name = next((name for name in ("bg.png", "bg.jpg", "bg.webp") if name in files), "")
     video_name = next((name for name in ("bg.mp4", "mv.mp4", "pv.mp4") if name in files), None)
@@ -360,6 +408,15 @@ def attach_preview_video_from_files(
         bundle.video_status = "none"
         bundle.video_error_message = ""
         return bundle
+    from app.modules.chart_storage import is_extracted_storage, preview_keys_from_manifest
+
+    if is_extracted_storage(source_storage_path):
+        keys = preview_keys_from_manifest(source_storage_path)
+        bundle.video_key = keys["video_key"]
+        bundle.video_mime = keys["video_mime"]
+        bundle.video_status = "ready" if keys["video_key"] else "none"
+        bundle.video_error_message = ""
+        return bundle
     key = str(Path(bundle.maidata_key or "").parent / "video.mp4").replace("\\", "/")
     previous_key = bundle.video_key
     db.commit()
@@ -394,7 +451,7 @@ def mark_preview_bundle_failed(
     error_message: str,
 ) -> None:
     """Drop every stale asset reference when core preview generation cannot finish."""
-    for key in _asset_keys(bundle):
+    for key in _preview_copy_keys(bundle):
         enqueue_storage_deletion(db, key)
     _clear_assets(bundle)
     bundle.status = status
@@ -406,14 +463,14 @@ def delete_preview_bundle(db: Session, event_id: int, source_type: str, source_i
     bundle = _bundle(db, event_id, source_type, source_id)
     if not bundle:
         return
-    for key in _asset_keys(bundle):
+    for key in _preview_copy_keys(bundle):
         enqueue_storage_deletion(db, key)
     db.delete(bundle)
 
 
 def commit_preview_nonfatal(db: Session, bundle: PreviewBundle) -> bool:
     """Commit preview state without turning a valid submission into a failed upload."""
-    newly_referenced_keys = _asset_keys(bundle)
+    newly_referenced_keys = _preview_copy_keys(bundle)
     identity = (bundle.event_id, bundle.source_type, bundle.source_id)
     try:
         db.commit()

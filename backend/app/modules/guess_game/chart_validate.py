@@ -102,12 +102,17 @@ def prepare_archive_with_rust(
         name: destination / relative
         for name, relative in dict(payload.get("files") or {}).items()
     }
+    members = {
+        name: destination / relative
+        for name, relative in dict(payload.get("members") or {}).items()
+    }
     if "maidata.txt" not in files:
         raise ArchiveParseError("压缩包缺少 maidata.txt")
     prepared = _prepared_result(path, files)
     return PreparedArchive(
         replace(prepared.parsed, has_readme=bool(payload.get("has_readme"))),
         prepared.files,
+        members,
     )
 
 

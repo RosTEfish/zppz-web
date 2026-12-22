@@ -106,6 +106,7 @@ class ParsedArchive:
 class PreparedArchive:
     parsed: ParsedArchive
     files: dict[str, Path]
+    members: dict[str, Path] = field(default_factory=dict)
 
     @property
     def video_name(self) -> str | None:
@@ -528,6 +529,112 @@ def extract_public_files(parsed: ParsedArchive, destination: Path) -> dict[str, 
     return {member.output_name: destination / member.output_name for member in parsed.public_files}
 
 
+def _member_output_path(destination: Path, member_name: str) -> Path:
+    target = destination / "members" / Path(*PurePosixPath(member_name).parts)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def extract_all_archive_members(path: Path, destination: Path) -> dict[str, Path]:
+    """Extract every safe archive member, preserving original relative names."""
+    suffix = path.suffix.lower()
+    if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
+        raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
+    destination.mkdir(parents=True, exist_ok=True)
+    members: dict[str, Path] = {}
+
+    def record(name: str, target: Path) -> None:
+        if name in members:
+            raise ArchiveParseError("压缩包包含重复文件名")
+        members[name] = target
+
+    try:
+        if suffix == ".zip":
+            from zipfile import BadZipFile
+
+            try:
+                with ZipFile(path, "r") as archive:
+                    infos = [info for info in archive.infolist() if not info.is_dir()]
+                    if any(info.flag_bits & 0x1 for info in infos):
+                        raise ArchiveParseError("不支持加密压缩包")
+                    if any(stat.S_ISLNK(info.external_attr >> 16) for info in infos):
+                        raise ArchiveParseError("archive cannot contain symbolic links")
+                    _validate_archive_sizes([
+                        (getattr(info, "orig_filename", info.filename), info.file_size, info.compress_size)
+                        for info in infos
+                    ])
+                    for info in infos:
+                        name = _validate_member_name(getattr(info, "orig_filename", info.filename))
+                        target = _member_output_path(destination, name)
+                        with archive.open(info, "r") as source, target.open("wb") as output:
+                            _copy_stream(source, output, max_bytes=MAX_MEMBER_BYTES, label=name)
+                        record(name, target)
+            except BadZipFile as exc:
+                raise ArchiveParseError("ZIP 压缩包已损坏") from exc
+        elif suffix == ".7z":
+            if py7zr is None:
+                raise ArchiveParseError("服务器未安装 py7zr，无法解析 7z 文件")
+            with py7zr.SevenZipFile(path, mode="r") as archive:
+                if archive.needs_password():
+                    raise ArchiveParseError("不支持加密压缩包")
+                infos = [info for info in archive.list() if not getattr(info, "is_directory", False)]
+                if any(getattr(info, "is_symlink", False) for info in infos):
+                    raise ArchiveParseError("archive cannot contain symbolic links")
+                _validate_archive_sizes([
+                    (
+                        str(info.filename),
+                        int(getattr(info, "uncompressed", 0) or 0),
+                        int(getattr(info, "compressed", 0) or getattr(info, "uncompressed", 0) or 1),
+                    )
+                    for info in infos
+                ])
+                total = sum(int(getattr(info, "uncompressed", 0) or 0) for info in infos)
+                if total and total / max(path.stat().st_size, 1) > MAX_COMPRESSION_RATIO:
+                    raise ArchiveParseError("7z 压缩包总压缩倍率过高")
+                names = [_validate_member_name(str(info.filename)) for info in infos]
+                raw = destination / ".all-raw"
+                raw.mkdir(exist_ok=True)
+                archive.extract(path=raw, targets=[str(info.filename) for info in infos])
+                for info, name in zip(infos, names, strict=True):
+                    extracted = raw / Path(*PurePosixPath(_normalized_member_name(str(info.filename))).parts)
+                    if not extracted.is_file():
+                        raise ArchiveParseError(f"7z 压缩包无法读取 {PurePosixPath(name).name}")
+                    if extracted.stat().st_size > MAX_MEMBER_BYTES:
+                        raise ArchiveParseError(f"{PurePosixPath(name).name} 大小超出限制")
+                    target = _member_output_path(destination, name)
+                    shutil.move(str(extracted), target)
+                    record(name, target)
+                shutil.rmtree(raw, ignore_errors=True)
+        else:
+            if rarfile is None:
+                raise ArchiveParseError("服务器未安装 rarfile，无法解析 RAR 文件")
+            with rarfile.RarFile(path, mode="r") as archive:
+                infos = [info for info in archive.infolist() if not info.isdir()]
+                if archive.needs_password():
+                    raise ArchiveParseError("不支持加密压缩包")
+                if any(getattr(info, "is_symlink", lambda: False)() for info in infos):
+                    raise ArchiveParseError("archive cannot contain symbolic links")
+                _validate_archive_sizes([(info.filename, info.file_size, info.compress_size) for info in infos])
+                for info in infos:
+                    name = _validate_member_name(info.filename)
+                    target = _member_output_path(destination, name)
+                    with archive.open(info, "r") as source, target.open("wb") as output:
+                        _copy_stream(source, output, max_bytes=MAX_MEMBER_BYTES, label=name)
+                    record(name, target)
+        if not members:
+            raise ArchiveParseError("压缩包缺少 maidata.txt")
+        return members
+    except ArchiveParseError:
+        raise
+    except Exception as exc:
+        label = suffix.removeprefix(".").upper()
+        raise ArchiveParseError(f"{label} 压缩包解析失败: {exc}") from exc
+
+
+def _attach_members(prepared: PreparedArchive, members: dict[str, Path]) -> PreparedArchive:
+    return PreparedArchive(prepared.parsed, prepared.files, members)
+
+
 def _prepared_result(path: Path, files: dict[str, Path]) -> PreparedArchive:
     maidata_path = files["maidata.txt"]
     track_name = next(name for name in ("track.mp3", "track.ogg") if name in files)
@@ -594,7 +701,10 @@ def prepare_archive(path: Path, destination: Path) -> PreparedArchive:
         )
 
         if rust_prepare_available(path):
-            return prepare_archive_with_rust(path, destination)
+            prepared = prepare_archive_with_rust(path, destination)
+            if prepared.members:
+                return prepared
+            return _attach_members(prepared, extract_all_archive_members(path, destination))
     destination.mkdir(parents=True, exist_ok=True)
     files: dict[str, Path] = {}
 
@@ -708,8 +818,8 @@ def prepare_archive(path: Path, destination: Path) -> PreparedArchive:
                             max_bytes=_selected_member_limit(kind),
                             label=name,
                         )
-                    files[target_name] = target
-        return _prepared_result(path, files)
+                        files[target_name] = target
+        return _attach_members(_prepared_result(path, files), extract_all_archive_members(path, destination))
     except ArchiveParseError:
         raise
     except Exception as exc:
@@ -960,6 +1070,10 @@ def storage_path_to_absolute(storage_path: str) -> Path:
 
 
 def parse_stored_archive(storage_path: str) -> ParsedArchive:
+    from app.modules.chart_storage import is_extracted_storage, parse_stored_chart
+
+    if is_extracted_storage(storage_path):
+        return parse_stored_chart(storage_path)
     return parse_archive(storage_path_to_absolute(storage_path))
 
 
@@ -1231,7 +1345,14 @@ def rebuild_event_charts(db: Session, event_id: int) -> RebuildResult:
                 continue
             if isinstance(row, Submission):
                 row.track_duration_seconds = parsed.track_duration_seconds
-                if not row.public_storage_path:
+                from app.modules.chart_storage import is_extracted_storage
+
+                if is_extracted_storage(row.storage_path):
+                    row.public_storage_path = None
+                    row.public_file_size = None
+                    row.public_package_status = "ready"
+                    row.public_package_message = ""
+                elif not row.public_storage_path:
                     row.public_storage_path = write_public_package(event_id, row.id, parsed)
                     row.public_package_status = "ready"
                     row.public_package_message = ""

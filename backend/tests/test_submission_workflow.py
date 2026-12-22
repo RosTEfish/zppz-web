@@ -4,7 +4,7 @@ import shutil
 from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from fastapi import BackgroundTasks
@@ -55,6 +55,8 @@ def reset_db_and_files():
     with SessionLocal() as db:
         seed_defaults(db)
     settings = get_settings()
+    shutil.rmtree(settings.data_dir / "pending", ignore_errors=True)
+    shutil.rmtree(settings.data_dir / "events", ignore_errors=True)
     shutil.rmtree(settings.uploads_dir, ignore_errors=True)
     shutil.rmtree(settings.assets_dir / "guess-covers", ignore_errors=True)
     settings.uploads_dir.mkdir(parents=True, exist_ok=True)
@@ -280,24 +282,27 @@ def test_two_phase_submission_upload_is_idempotent_and_promotes_pending_object(
         row = db.get(Submission, submission["id"])
         upload_intent = db.get(SubmissionUploadIntent, intent["id"])
         assert row is not None and upload_intent is not None
-        assert row.storage_path.startswith(f"events/{row.event_id}/submissions/{row.id}/source/")
-        assert row.public_storage_path.startswith(f"events/{row.event_id}/submissions/{row.id}/public/")
-        assert row.public_file_size and row.public_file_size > 0
+        assert row.storage_path.startswith(f"events/{row.event_id}/submissions/{row.id}/files/")
+        assert row.storage_path.endswith("/manifest.json")
+        assert row.public_storage_path is None
+        assert row.public_package_status == "ready"
         assert upload_intent.status == "completed"
         chart = db.scalar(select(GuessChart).where(GuessChart.source_submission_id == row.id))
         preview = db.scalar(select(PreviewBundle).where(PreviewBundle.source_id == row.id))
         issue = db.scalar(select(ImportIssue).where(ImportIssue.source_id == row.id))
         assert chart is not None and chart.cover_path.endswith(".png")
         assert preview is not None and preview.background_mime == "image/png"
-        assert preview.background_key and preview.background_key.endswith("/bg.png")
+        assert preview.background_key and "/files/" in preview.background_key
+        assert "/preview/" not in (preview.background_key or "")
         assert issue is not None and issue.issue_type == "cover_format_normalized"
         assert not (get_settings().data_dir / upload_intent.object_key).exists()
-        assert (get_settings().data_dir / row.storage_path).read_bytes() == payload
-        with ZipFile(get_settings().data_dir / row.public_storage_path) as public:
-            compression = {info.filename: info.compress_type for info in public.infolist()}
-        assert compression["maidata.txt"] == ZIP_DEFLATED
-        assert compression["track.mp3"] == ZIP_STORED
-        assert compression["bg.png"] == ZIP_STORED
+        stored_root = get_settings().data_dir / f"events/{row.event_id}/submissions/{row.id}"
+        assert not any(path.is_file() for path in (stored_root / "source").rglob("*"))
+        assert not any(path.is_file() for path in (stored_root / "public").rglob("*"))
+        members = stored_root / "files" / Path(row.storage_path).parent.name / "members"
+        assert (members / "nested" / "maidata.txt").is_file()
+        assert (members / "nested" / "track.mp3").is_file()
+        assert (members / "nested" / "bg.jpg").is_file()
 
 
 def test_video_failure_keeps_static_preview_and_completed_submission(
@@ -344,9 +349,10 @@ def test_video_failure_keeps_static_preview_and_completed_submission(
         assert bundle.status == "ready"
         assert bundle.video_status == "failed"
         row = db.get(Submission, result["submission"]["id"])
-        assert row is not None and row.public_storage_path
-        with ZipFile(get_settings().data_dir / row.public_storage_path) as public:
-            assert public.getinfo("pv.mp4").compress_type == ZIP_STORED
+        assert row is not None and row.storage_path.endswith("/manifest.json")
+        assert row.public_storage_path is None
+        members = get_settings().data_dir / Path(row.storage_path).parent / "members"
+        assert (members / "nested" / "pv.mp4").is_file()
 
 
 def test_upload_intent_rejects_mime_and_size_mismatches(client: TestClient):
@@ -633,8 +639,10 @@ def test_replacement_defers_pending_and_old_object_deletion_to_background(client
         intent = db.get(SubmissionUploadIntent, intent_payload["id"])
         user = db.scalar(select(User).where(User.user_code == "player"))
         old_submission = db.get(Submission, submission_id)
-        assert intent and user and old_submission and old_submission.public_storage_path
-        old_keys = {old_submission.storage_path, old_submission.public_storage_path}
+        assert intent and user and old_submission and old_submission.storage_path.endswith("/manifest.json")
+        from app.modules.chart_storage import extracted_object_keys
+
+        old_keys = set(extracted_object_keys(old_submission.storage_path))
         pending_key = intent.object_key
         completed = _complete_intent(intent, user, db, background_tasks)
         assert completed.id == submission_id
@@ -945,7 +953,8 @@ def test_chart_batch_download_deduplicates_source(client: TestClient):
     submission_id = uploaded.json()["id"]
     single_metadata = client.get(f"/api/v1/admin/submissions/{submission_id}/download-metadata")
     assert single_metadata.status_code == 200
-    assert single_metadata.json()["file_size"] == uploaded.json()["file_size"]
+    assert single_metadata.json()["file_name"] == "source.zip"
+    assert single_metadata.json()["file_size"] > 0
     batch_metadata = client.get(f"/api/v1/admin/submissions/download-metadata?ids={submission_id}")
     assert batch_metadata.status_code == 200
     admin_token = "fedcba9876543210fedcba9876543210"

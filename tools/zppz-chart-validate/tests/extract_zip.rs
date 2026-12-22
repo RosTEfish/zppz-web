@@ -20,6 +20,8 @@ fn write_test_zip(path: &std::path::Path) {
     zip.write_all(&payload).unwrap();
     zip.start_file("nested/bg.png", options).unwrap();
     zip.write_all(&minimal_png()).unwrap();
+    zip.start_file("nested/README.md", options).unwrap();
+    zip.write_all(b"notes").unwrap();
     zip.finish().unwrap();
 }
 
@@ -69,7 +71,13 @@ fn extracts_normalized_zip_members() {
         extracted.source_members.get("maidata.txt").map(String::as_str),
         Some("nested/maidata.txt")
     );
-    assert!(!extracted.has_readme);
+    assert!(extracted.has_readme);
+    assert_eq!(
+        extracted.members.get("nested/README.md").map(String::as_str),
+        Some("members/nested/README.md")
+    );
+    assert!(output.join("members/nested/README.md").is_file());
+    assert!(output.join("members/nested/maidata.txt").is_file());
 }
 
 #[test]
