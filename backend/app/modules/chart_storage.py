@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 MANIFEST_NAME = "manifest.json"
 EXTRACTED_SCHEMA = 1
 ZipStyle = Literal["original", "public"]
+STORED_MEDIA_SUFFIXES = {".mp3", ".ogg", ".jpg", ".jpeg", ".png", ".webp", ".mp4"}
+REBUILT_ARCHIVE_SUFFIXES = {".7z", ".rar"}
 
 
 @dataclass(frozen=True)
@@ -60,6 +62,18 @@ class ChartManifest:
 
 def is_extracted_storage(storage_path: str | None) -> bool:
     return bool(storage_path) and str(storage_path).replace("\\", "/").endswith(f"/{MANIFEST_NAME}")
+
+
+def member_compress_type(member_name: str) -> int:
+    suffix = Path(member_name).suffix.lower()
+    return ZIP_STORED if suffix in STORED_MEDIA_SUFFIXES else ZIP_DEFLATED
+
+
+def needs_generated_original_zip(storage_path: str | None, file_name: str = "") -> bool:
+    if is_extracted_storage(storage_path):
+        return True
+    suffix = Path(file_name or storage_path or "").suffix.lower() or Path(storage_path or "").suffix.lower()
+    return suffix in REBUILT_ARCHIVE_SUFFIXES
 
 
 def zip_download_name(original_file_name: str, fallback: str = "chart.zip") -> str:
@@ -320,7 +334,11 @@ def _write_zip_from_members(
     with ZipFile(target, "w", allowZip64=True) as archive:
         if style == "original":
             for member in manifest.members:
-                archive.write(members[member.name], arcname=member.name, compress_type=ZIP_DEFLATED)
+                archive.write(
+                    members[member.name],
+                    arcname=member.name,
+                    compress_type=member_compress_type(member.name),
+                )
             return
         public_files = _public_members_for_download(manifest, members)
         for output_name, member_name in public_files:
@@ -371,7 +389,7 @@ def _write_zip_from_legacy_archive(target: Path, storage_path: str, *, style: Zi
                 members = extract_all_archive_members(archive_path, root)
                 with ZipFile(target, "w", allowZip64=True) as archive:
                     for name, path in members.items():
-                        archive.write(path, arcname=name, compress_type=ZIP_DEFLATED)
+                        archive.write(path, arcname=name, compress_type=member_compress_type(name))
                 return
             prepared = prepare_archive(archive_path, root / "assets")
             from app.modules.guess_game.importer import build_public_package_from_files
@@ -494,7 +512,9 @@ __all__ = [
     "extracted_source_size",
     "is_extracted_storage",
     "load_manifest",
+    "member_compress_type",
     "migrate_legacy_chart",
+    "needs_generated_original_zip",
     "parse_stored_chart",
     "prepare_chart_zip_entry",
     "prepare_stored_chart",

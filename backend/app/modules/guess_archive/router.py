@@ -176,25 +176,44 @@ def _archive_payloads(db: Session, charts: list[GuessChart]) -> list[dict]:
     return payloads
 
 
-def _extracted_archive_source(db: Session, chart: GuessChart):
-    from app.modules.chart_storage import is_extracted_storage, zip_download_name
+def _generated_archive_source(db: Session, chart: GuessChart):
+    from app.modules.chart_storage import needs_generated_original_zip, zip_download_name
 
     source_id = chart.source_submission_id
     if source_id is not None and chart.source_submission_type in {"normal", "j", "exhibition"}:
         submission = db.get(Submission, source_id)
-        if submission and submission.event_id == chart.event_id and is_extracted_storage(submission.storage_path):
+        if (
+            submission
+            and submission.event_id == chart.event_id
+            and needs_generated_original_zip(submission.storage_path, submission.file_name)
+        ):
             return submission.storage_path, zip_download_name(submission.file_name), ("submission", int(submission.id))
     if source_id is not None and chart.source_submission_type == "admin":
         archive = db.get(AdminGuessArchive, source_id)
-        if archive and archive.event_id == chart.event_id and is_extracted_storage(archive.storage_path):
+        if (
+            archive
+            and archive.event_id == chart.event_id
+            and needs_generated_original_zip(archive.storage_path, archive.file_name)
+        ):
             return archive.storage_path, zip_download_name(archive.file_name), ("admin", int(archive.id))
     return None
+
+
+def _generated_archive_source_size(storage_path: str) -> int:
+    from app.modules.chart_storage import extracted_source_size, is_extracted_storage
+
+    if is_extracted_storage(storage_path):
+        return extracted_source_size(storage_path)
+    store = get_object_store()
+    if store.backend == "r2":
+        return store.head(storage_path).size
+    return absolute_storage_path(storage_path).stat().st_size
 
 
 def _generated_archive_download(db: Session, chart: GuessChart):
     from app.modules.chart_storage import chart_zip_response
 
-    source = _extracted_archive_source(db, chart)
+    source = _generated_archive_source(db, chart)
     if source is None:
         return None
     storage_path, file_name, _ = source
@@ -204,7 +223,7 @@ def _generated_archive_download(db: Session, chart: GuessChart):
 def _generated_archive_metadata(db: Session, chart: GuessChart) -> dict | None:
     from app.modules.chart_storage import chart_zip_size
 
-    source = _extracted_archive_source(db, chart)
+    source = _generated_archive_source(db, chart)
     if source is None:
         return None
     storage_path, file_name, _ = source
@@ -305,12 +324,10 @@ def _named_archive_downloads(
     skipped: list[str] = [f"谱面 ID {chart_id} 不存在或未归档" for chart_id in missing_ids]
     total_size = 0
     for chart in charts:
-        extracted = _extracted_archive_source(db, chart)
+        extracted = _generated_archive_source(db, chart)
         if extracted is not None:
-            from app.modules.chart_storage import extracted_source_size
-
             location, file_name, source_key = extracted
-            source = (location, file_name, source_key, extracted_source_size(location), False)
+            source = (location, file_name, source_key, _generated_archive_source_size(location), False)
         else:
             source = _resolve_original_archive(db, chart)
         if not source:
@@ -373,14 +390,14 @@ def _prepare_archive_zip(
 ) -> PreparedZip:
     from tempfile import TemporaryDirectory
 
-    from app.modules.chart_storage import is_extracted_storage, write_chart_zip
+    from app.modules.chart_storage import needs_generated_original_zip, write_chart_zip
 
     named, skipped = _named_archive_downloads(db, charts, missing_ids)
     entries: list[DownloadEntry] = []
     generated = TemporaryDirectory(prefix="zppz-archive-batch-")
     try:
         for index, (_chart, location, _file_name, file_size, remote, name) in enumerate(named):
-            if is_extracted_storage(str(location)):
+            if needs_generated_original_zip(str(location), _file_name):
                 target = Path(generated.name) / f"{index}.zip"
                 write_chart_zip(target, str(location), style="original")
                 entries.append(DownloadEntry(path=target, archive_name=name))
@@ -469,7 +486,7 @@ def download_charts_metadata(
 ) -> dict:
     charts, missing_ids, chart_ids = _select_archive_chart_downloads(db, ids)
     store = get_object_store()
-    if store.backend == "r2" and not any(_extracted_archive_source(db, chart) for chart in charts):
+    if store.backend == "r2" and not any(_generated_archive_source(db, chart) for chart in charts):
         files = _archive_r2_downloads(db, charts, missing_ids)
         return {
             "download_url": "",

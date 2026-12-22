@@ -392,9 +392,9 @@ def admin_download_submission(
     row = db.get(Submission, submission_id)
     if not row or row.event_id != event.id:
         raise HTTPException(status_code=404, detail="投稿不存在")
-    from app.modules.chart_storage import chart_zip_response, is_extracted_storage, zip_download_name
+    from app.modules.chart_storage import chart_zip_response, needs_generated_original_zip, zip_download_name
 
-    if is_extracted_storage(row.storage_path):
+    if needs_generated_original_zip(row.storage_path, row.file_name):
         return chart_zip_response(row.storage_path, zip_download_name(row.file_name), style="original")
     store = get_object_store()
     download_url = store.create_download_url(row.storage_path, row.file_name)
@@ -415,9 +415,9 @@ def admin_download_submission_metadata(
     row = db.get(Submission, submission_id)
     if not row or row.event_id != event.id:
         raise HTTPException(status_code=404, detail="投稿不存在")
-    from app.modules.chart_storage import chart_zip_size, is_extracted_storage, zip_download_name
+    from app.modules.chart_storage import chart_zip_size, needs_generated_original_zip, zip_download_name
 
-    if is_extracted_storage(row.storage_path):
+    if needs_generated_original_zip(row.storage_path, row.file_name):
         try:
             size = chart_zip_size(row.storage_path, style="original")
         except Exception as exc:

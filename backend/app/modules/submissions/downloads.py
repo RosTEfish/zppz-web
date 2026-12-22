@@ -13,7 +13,12 @@ from app.models import (
     Submission,
     User,
 )
-from app.modules.chart_storage import chart_zip_response, chart_zip_size, is_extracted_storage, zip_download_name
+from app.modules.chart_storage import (
+    chart_zip_response,
+    chart_zip_size,
+    needs_generated_original_zip,
+    zip_download_name,
+)
 from app.modules.downloads import file_download_response
 from app.modules.events.service import get_current_event
 from app.modules.object_storage import get_object_store
@@ -36,7 +41,7 @@ def download_own_submission(
     db: Session = Depends(get_db),
 ):
     row = _own_submission(db, user, submission_id)
-    if is_extracted_storage(row.storage_path):
+    if needs_generated_original_zip(row.storage_path, row.file_name):
         return chart_zip_response(row.storage_path, zip_download_name(row.file_name), style="original")
     store = get_object_store()
     download_url = store.create_download_url(row.storage_path, row.file_name)
@@ -54,7 +59,7 @@ def own_submission_download_metadata(
     db: Session = Depends(get_db),
 ) -> dict:
     row = _own_submission(db, user, submission_id)
-    if is_extracted_storage(row.storage_path):
+    if needs_generated_original_zip(row.storage_path, row.file_name):
         try:
             size = chart_zip_size(row.storage_path, style="original")
         except Exception as exc:

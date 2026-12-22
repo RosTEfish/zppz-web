@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from fastapi import HTTPException
 
 from app.models import Submission
-from app.modules.chart_storage import is_extracted_storage, write_chart_zip, zip_download_name
+from app.modules.chart_storage import needs_generated_original_zip, write_chart_zip, zip_download_name
 from app.modules.downloads import DownloadEntry, PreparedZip, prepare_streaming_zip, safe_download_name
 from app.modules.object_storage import get_object_store
 from app.modules.submissions.service import absolute_storage_path
@@ -51,13 +51,13 @@ def _prepare_submission_zip(rows: list[Submission], filename: str) -> PreparedZi
     generated = TemporaryDirectory(prefix="zppz-batch-submissions-")
     generated_root = Path(generated.name)
     try:
-        legacy_rows = [row for row in rows if not is_extracted_storage(row.storage_path)]
+        legacy_rows = [row for row in rows if not needs_generated_original_zip(row.storage_path, row.file_name)]
         headed = {
             row.storage_path: result
             for row, result in zip(legacy_rows, _head_objects_in_order(store, [row.storage_path for row in legacy_rows]), strict=True)
         }
         for row in rows:
-            if is_extracted_storage(row.storage_path):
+            if needs_generated_original_zip(row.storage_path, row.file_name):
                 target = generated_root / f"{row.id}.zip"
                 try:
                     write_chart_zip(target, row.storage_path, style="original", original_file_name=row.file_name)

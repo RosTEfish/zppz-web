@@ -1,7 +1,8 @@
 import shutil
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
 
 import pytest
 from fastapi.testclient import TestClient
@@ -26,6 +27,7 @@ def cover_bytes(image_format: str) -> bytes:
 PNG_COVER = cover_bytes("PNG")
 WEBP_COVER = cover_bytes("WEBP")
 TRACK_MP3 = (bytes.fromhex("FFFB9064") + bytes(413)) * 2
+VIDEO_MP4 = b"video-payload"
 README_TEXT = "submitter notes"
 EXTRA_TEXT = "keep me"
 
@@ -75,6 +77,7 @@ def archive_bytes(
     track_name: str = "track.mp3",
     background_name: str = "bg.png",
     background: bytes = PNG_COVER,
+    video_name: str | None = None,
 ) -> bytes:
     buffer = BytesIO()
     with ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
@@ -84,10 +87,34 @@ def archive_bytes(
         )
         archive.writestr(f"folder/{background_name}", background)
         archive.writestr(f"folder/{track_name}", TRACK_MP3)
+        if video_name:
+            archive.writestr(f"folder/{video_name}", VIDEO_MP4)
         if include_readme:
             archive.writestr("folder/README.md", README_TEXT)
             archive.writestr("notes/extra.txt", EXTRA_TEXT)
     return buffer.getvalue()
+
+
+def seven_zip_bytes(title: str = "Seven Song") -> bytes:
+    import py7zr
+
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "chart.7z"
+        with py7zr.SevenZipFile(path, "w") as archive:
+            archive.writestr(
+                f"&title={title}\n&artist=Artist\n&lv_4=13\n&inote_4=(120){{1}},\n",
+                "folder/maidata.txt",
+            )
+            archive.writestr(PNG_COVER, "folder/bg.png")
+            archive.writestr(TRACK_MP3, "folder/track.mp3")
+            archive.writestr(VIDEO_MP4, "folder/pv.mp4")
+            archive.writestr(README_TEXT, "folder/README.md")
+        return path.read_bytes()
+
+
+def zip_compress_types(payload: bytes) -> dict[str, int]:
+    with ZipFile(BytesIO(payload)) as archive:
+        return {info.filename: info.compress_type for info in archive.infolist()}
 
 
 def register(client: TestClient, code: str) -> None:
@@ -188,6 +215,90 @@ def test_owner_and_public_downloads_use_different_zip_names(client: TestClient):
     assert "identity-name" not in public.headers["content-disposition"]
     with ZipFile(BytesIO(public.content)) as archive:
         assert set(archive.namelist()) == {"maidata.txt", "track.mp3", "bg.png"}
+
+
+def test_download_zips_store_media_without_recompression(client: TestClient):
+    register(client, "owner")
+    register(client, "player")
+    created = upload_chart(client, archive_bytes(video_name="pv.mp4"), "identity-name.zip")
+
+    own = client.get(f"/api/v1/submissions/{created['id']}/download")
+    assert own.status_code == 200, own.text
+    original_types = zip_compress_types(own.content)
+    assert original_types["folder/track.mp3"] == ZIP_STORED
+    assert original_types["folder/bg.png"] == ZIP_STORED
+    assert original_types["folder/pv.mp4"] == ZIP_STORED
+    assert original_types["folder/maidata.txt"] == ZIP_DEFLATED
+    assert original_types["folder/README.md"] == ZIP_DEFLATED
+
+    login_admin(client)
+    batch = client.get(f"/api/v1/admin/submissions/download.zip?ids={created['id']}")
+    assert batch.status_code == 200, batch.text
+    with ZipFile(BytesIO(batch.content)) as outer:
+        inner_name = next(name for name in outer.namelist() if name.endswith(".zip"))
+        inner_types = zip_compress_types(outer.read(inner_name))
+    assert inner_types["folder/track.mp3"] == ZIP_STORED
+    assert inner_types["folder/bg.png"] == ZIP_STORED
+    assert inner_types["folder/pv.mp4"] == ZIP_STORED
+    assert inner_types["folder/maidata.txt"] == ZIP_DEFLATED
+
+    with SessionLocal() as db:
+        event = db.scalar(select(Event).where(Event.is_current.is_(True)))
+        event.settings.manual_phase = "guess"
+        db.commit()
+        chart_id = db.scalar(select(GuessChart.id).where(GuessChart.source_submission_id == created["id"]))
+    public = client.get(f"/api/v1/guess-game/charts/{chart_id}/download")
+    assert public.status_code == 200, public.text
+    public_types = zip_compress_types(public.content)
+    assert public_types["track.mp3"] == ZIP_STORED
+    assert public_types["bg.png"] == ZIP_STORED
+    assert public_types["pv.mp4"] == ZIP_STORED
+    assert public_types["maidata.txt"] == ZIP_DEFLATED
+
+
+def test_legacy_7z_original_download_stores_media_without_recompression(client: TestClient):
+    settings = get_settings()
+    payload = seven_zip_bytes()
+    with SessionLocal() as db:
+        event = db.scalar(select(Event).where(Event.is_current.is_(True)))
+        admin = db.scalar(select(User).where(User.user_code == "admin"))
+        original_rel = f"events/{event.id}/submissions/legacy-7z/source/original.7z"
+        original = settings.data_dir / original_rel
+        original.parent.mkdir(parents=True, exist_ok=True)
+        original.write_bytes(payload)
+        submission = Submission(
+            event_id=event.id,
+            user_id=admin.id,
+            source_song_id=None,
+            source_kind="exhibition",
+            track="exhibition",
+            file_name="legacy-original.7z",
+            storage_path=original_rel,
+            file_size=len(payload),
+        )
+        db.add(submission)
+        db.commit()
+        submission_id = submission.id
+
+    login_admin(client)
+    own = client.get(f"/api/v1/submissions/{submission_id}/download")
+    assert own.status_code == 200, own.text
+    assert own.content[:2] == b"PK"
+    original_types = zip_compress_types(own.content)
+    assert original_types["folder/track.mp3"] == ZIP_STORED
+    assert original_types["folder/bg.png"] == ZIP_STORED
+    assert original_types["folder/pv.mp4"] == ZIP_STORED
+    assert original_types["folder/maidata.txt"] == ZIP_DEFLATED
+    assert original_types["folder/README.md"] == ZIP_DEFLATED
+
+    batch = client.get(f"/api/v1/admin/submissions/download.zip?ids={submission_id}")
+    assert batch.status_code == 200, batch.text
+    with ZipFile(BytesIO(batch.content)) as outer:
+        inner_name = next(name for name in outer.namelist() if name.endswith(".zip"))
+        inner_types = zip_compress_types(outer.read(inner_name))
+    assert inner_types["folder/track.mp3"] == ZIP_STORED
+    assert inner_types["folder/bg.png"] == ZIP_STORED
+    assert inner_types["folder/pv.mp4"] == ZIP_STORED
 
 
 def test_preview_reads_stored_members_and_keeps_unsupported_background(client: TestClient):
