@@ -12,9 +12,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     ZPPZ_CHART_VALIDATE_BIN=/usr/local/bin/zppz-chart-validate
 
 WORKDIR /app
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends unar \
-    && rm -rf /var/lib/apt/lists/*
+# Debian slim images ship main only; the RAR codec lives in non-free.
+RUN set -eux; \
+    if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i 's/^Components: main$/Components: main contrib non-free non-free-firmware/' /etc/apt/sources.list.d/debian.sources; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends p7zip-full p7zip-rar; \
+    command -v 7z; \
+    7z i | grep -qi rar; \
+    rm -rf /var/lib/apt/lists/*
 COPY backend/requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir --index-url "${PIP_INDEX_URL}" -r /app/requirements.txt
 

@@ -14,8 +14,6 @@ certifi==2026.10.23
 pytest==8.4.2
 httpx==0.28.1
 Pillow==13.0.0
-py7zr==1.1.4
-rarfile==4.5
 zipstream-ng==1.9.3
 mutagen==1.48.1
 openpyxl==3.1.5
