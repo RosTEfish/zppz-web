@@ -56,22 +56,121 @@ if [[ "$app_dir" != /* || "$app_dir" == "/" ]]; then
   exit 1
 fi
 
-ensure_sevenzip() {
-  if command -v 7z >/dev/null 2>&1 && 7z i 2>/dev/null | grep -qi rar; then
+resolved_sevenzip() {
+  if [ -n "${ZPPZ_7Z_BIN:-}" ] && [ -x "${ZPPZ_7Z_BIN}" ]; then
+    printf '%s\n' "$ZPPZ_7Z_BIN"
     return 0
   fi
-  if sudo -n apt-get update && {
-    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y 7zip 7zip-rar \
-      || sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y p7zip-full p7zip-rar
-  }; then
-    :
+  # Prefer a locally installed rar-capable 7z over a distro build that omitted RAR.
+  if [ -x /usr/local/bin/7z ]; then
+    printf '%s\n' /usr/local/bin/7z
+    return 0
   fi
-  if ! command -v 7z >/dev/null 2>&1; then
+  command -v 7z
+}
+
+sevenzip_supports_rar() {
+  local binary info
+  binary="$(resolved_sevenzip)" || return 1
+  # Capture first: grep -q closes the pipe early, and pipefail would treat
+  # 7z's SIGPIPE as a failed rar check even when rar support is present.
+  info="$("$binary" i 2>/dev/null || true)"
+  grep -qi rar <<<"$info"
+}
+
+install_sevenzip_with_apt() {
+  sudo -n apt-get update || return 1
+  sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y 7zip 7zip-rar \
+    || sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y p7zip-full p7zip-rar
+}
+
+install_sevenzip_with_dnf() {
+  sudo -n dnf install -y 7zip
+}
+
+# Fedora 44's 7zip package provides /usr/bin/7z, but that build is compiled
+# without the RAR codec and no Fedora or RPM Fusion package restores it.
+# Official 7-Zip Linux builds include RAR and are installed as /usr/local/bin/7z.
+install_official_rar_sevenzip() {
+  local archive sha url tmp
+  case "$(uname -m)" in
+    x86_64 | amd64)
+      archive="7z2606-linux-x64.tar.xz"
+      sha="2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e"
+      ;;
+    aarch64 | arm64)
+      archive="7z2606-linux-arm64.tar.xz"
+      sha="edcc408aacce77da5223728f2eceb5e9f6dc713b8a9df934ad21e2a7f7560627"
+      ;;
+    armv7l | armv6l)
+      archive="7z2606-linux-arm.tar.xz"
+      sha="aeac17d8740c10419fb15759d2831a5221e7b8c0fd3f665cb0564fcec5832c59"
+      ;;
+    i386 | i686)
+      archive="7z2606-linux-x86.tar.xz"
+      sha="53b527b3e5e1e7107abdbfce78bf16ca325b42e78e0b94c17dea1880cbef2e74"
+      ;;
+    *)
+      echo "Unsupported CPU architecture for official 7-Zip: $(uname -m)" >&2
+      return 1
+      ;;
+  esac
+  url="https://github.com/ip7z/7zip/releases/download/26.06/${archive}"
+  if ! command -v curl >/dev/null 2>&1; then
+    sudo -n dnf install -y curl || return 1
+  fi
+  if ! command -v xz >/dev/null 2>&1; then
+    sudo -n dnf install -y xz || return 1
+  fi
+  tmp="$(mktemp -d)"
+  if ! curl -fsSL -o "$tmp/$archive" "$url"; then
+    rm -rf -- "$tmp"
+    echo "Failed to download official 7-Zip from $url" >&2
+    return 1
+  fi
+  if ! printf '%s  %s\n' "$sha" "$tmp/$archive" | sha256sum -c - >/dev/null; then
+    rm -rf -- "$tmp"
+    echo "Official 7-Zip archive checksum mismatch: $archive" >&2
+    return 1
+  fi
+  if ! tar -xJf "$tmp/$archive" -C "$tmp" 7zz; then
+    rm -rf -- "$tmp"
+    echo "Failed to extract official 7-Zip archive $archive" >&2
+    return 1
+  fi
+  if ! sudo -n install -m 755 "$tmp/7zz" /usr/local/bin/7z; then
+    rm -rf -- "$tmp"
+    echo "Failed to install official 7-Zip as /usr/local/bin/7z" >&2
+    return 1
+  fi
+  rm -rf -- "$tmp"
+  hash -r
+}
+
+ensure_sevenzip() {
+  if sevenzip_supports_rar; then
+    return 0
+  fi
+  if command -v apt-get >/dev/null 2>&1; then
+    install_sevenzip_with_apt || true
+  elif command -v dnf >/dev/null 2>&1; then
+    install_sevenzip_with_dnf || true
+  else
+    echo "7z is required to extract zip, 7z, and rar chart archives. Install it with apt-get or dnf." >&2
+    exit 1
+  fi
+  # Distro packages on Fedora provide 7z without RAR, and there is no extra
+  # dnf package that adds the codec. Install official 7-Zip only in that case.
+  if ! sevenzip_supports_rar && command -v dnf >/dev/null 2>&1 && ! command -v apt-get >/dev/null 2>&1; then
+    echo "Distro 7z cannot extract rar archives; installing official 7-Zip with RAR support."
+    install_official_rar_sevenzip || true
+  fi
+  if ! resolved_sevenzip >/dev/null; then
     echo "7z is required to extract zip, 7z, and rar chart archives. Install the 7zip package." >&2
     exit 1
   fi
-  if ! 7z i 2>/dev/null | grep -qi rar; then
-    echo "7z is installed but cannot extract rar archives. Install the 7zip-rar or p7zip-rar package." >&2
+  if ! sevenzip_supports_rar; then
+    echo "7z is installed but cannot extract rar archives. Install 7zip-rar or p7zip-rar on Debian/Ubuntu. Fedora 7zip omits RAR, so this host needs a rar-capable 7z at /usr/local/bin/7z." >&2
     exit 1
   fi
 }

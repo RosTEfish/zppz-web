@@ -34,6 +34,9 @@ def resolve_sevenzip_bin() -> Path | None:
     candidates: list[Path] = []
     if configured:
         candidates.append(Path(configured))
+    # Fedora's distro 7z cannot extract rar. Deploy installs a rar-capable
+    # official build at /usr/local/bin/7z, which must win over /usr/bin/7z.
+    candidates.append(Path("/usr/local/bin/7z"))
     which = shutil.which("7z")
     if which:
         candidates.append(Path(which))

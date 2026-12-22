@@ -72,6 +72,39 @@ def test_sevenzip_binary_is_required():
     assert resolve_sevenzip_bin() is not None
 
 
+def test_resolve_sevenzip_prefers_usr_local_binary(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    local_bin = tmp_path / "local-7z"
+    path_bin = tmp_path / "path-7z"
+    local_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    path_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+    local_bin.chmod(0o755)
+    path_bin.chmod(0o755)
+    monkeypatch.delenv("ZPPZ_7Z_BIN", raising=False)
+    monkeypatch.setattr("app.modules.guess_game.sevenzip.shutil.which", lambda _name: str(path_bin))
+
+    original_is_file = Path.is_file
+    original_access = os.access
+
+    def fake_is_file(self: Path) -> bool:
+        if str(self) == "/usr/local/bin/7z":
+            return True
+        return original_is_file(self)
+
+    def fake_access(path: str | os.PathLike[str], mode: int) -> bool:
+        if str(path) == "/usr/local/bin/7z":
+            return True
+        return original_access(path, mode)
+
+    monkeypatch.setattr(Path, "is_file", fake_is_file)
+    monkeypatch.setattr("app.modules.guess_game.sevenzip.os.access", fake_access)
+    monkeypatch.setattr(
+        "app.modules.guess_game.sevenzip.Path",
+        lambda value: local_bin if str(value) == "/usr/local/bin/7z" else Path(value),
+    )
+
+    assert resolve_sevenzip_bin() == local_bin
+
+
 @pytest.mark.parametrize("kind", ["zip", "7z", "rar"])
 def test_prepare_and_extract_zip_7z_rar_through_sevenzip(tmp_path: Path, kind: str):
     archive = tmp_path / f"chart.{kind}"

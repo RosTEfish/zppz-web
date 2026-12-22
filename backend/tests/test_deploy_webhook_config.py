@@ -82,6 +82,17 @@ def test_frontend_release_ships_precompressed_assets():
     assert 'chmod -R a+rX "$app_dir/frontend/dist"' in deploy_script
 
 
+def test_deploy_script_installs_sevenzip_with_apt_or_dnf():
+    repo_root = Path(__file__).resolve().parents[2]
+    deploy_script = (repo_root / "scripts" / "deploy_remote.sh").read_text(encoding="utf-8")
+
+    assert "apt-get install -y 7zip 7zip-rar" in deploy_script
+    assert "dnf install -y 7zip" in deploy_script
+    assert "install_official_rar_sevenzip" in deploy_script
+    assert "/usr/local/bin/7z" in deploy_script
+    assert "grep -qi rar" in deploy_script
+
+
 def test_deploy_health_check_allows_bounded_cold_start():
     repo_root = Path(__file__).resolve().parents[2]
     deploy_script = (repo_root / "scripts" / "deploy_remote.sh").read_text(encoding="utf-8")
