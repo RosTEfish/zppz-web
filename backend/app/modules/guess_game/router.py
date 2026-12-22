@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
@@ -25,6 +26,7 @@ from app.models import (
     Submission,
     User,
 )
+from app.modules.chart_storage import enqueue_chart_storage_deletion, store_prepared_chart
 from app.modules.common import serialize_chart, serialize_charts
 from app.modules.downloads import (
     DOWNLOAD_TOKEN_PATTERN,
@@ -46,7 +48,7 @@ from app.modules.guess_game.importer import (
     ArchiveParseError,
     delete_cover_paths,
     ensure_cover_thumbnail,
-    parse_stored_archive,
+    prepare_archive,
     rebuild_event_charts,
     sync_parsed_source,
 )
@@ -128,15 +130,20 @@ def _public_chart_payloads(
         if chart.source_submission_id is not None
         and chart.source_submission_type in {"normal", "j", "exhibition"}
     }
-    downloadable_submission_ids = set(
-        db.scalars(
-            select(Submission.id).where(
-                Submission.id.in_(submission_ids),
-                Submission.public_storage_path.is_not(None),
-                Submission.public_package_status == "ready",
-            )
+    from app.modules.chart_storage import is_extracted_storage
+
+    downloadable_submission_ids = {
+        submission_id
+        for submission_id, storage_path, public_storage_path, status in db.execute(
+            select(
+                Submission.id,
+                Submission.storage_path,
+                Submission.public_storage_path,
+                Submission.public_package_status,
+            ).where(Submission.id.in_(submission_ids))
         ).all()
-    ) if submission_ids else set()
+        if status == "ready" and (is_extracted_storage(storage_path) or public_storage_path)
+    } if submission_ids else set()
     payloads = serialize_charts(
         db,
         rows,
@@ -203,7 +210,7 @@ def download_charts_metadata(
     event = get_current_event(db)
     charts, missing_ids, chart_ids = _select_chart_downloads(db, event.id, ids)
     store = get_object_store()
-    if store.backend == "r2":
+    if store.backend == "r2" and not any(_extracted_source(db, chart) for chart in charts):
         files = _chart_r2_downloads(db, charts, missing_ids)
         return {
             "download_url": "",
@@ -212,11 +219,14 @@ def download_charts_metadata(
             "files": files,
         }
     prepared = _prepare_chart_zip(db, charts, missing_ids)
+    file_size = prepared.file_size
+    if prepared.cleanup is not None:
+        prepared.cleanup()
     query = urlencode({"ids": ",".join(str(item) for item in chart_ids)})
     return {
         "download_url": f"{get_settings().api_prefix}/guess-game/charts/download.zip?{query}",
         "file_name": prepared.file_name,
-        "file_size": prepared.file_size,
+        "file_size": file_size,
     }
 
 
@@ -251,6 +261,9 @@ def download_chart(chart_id: int, db: Session = Depends(get_db)):
     chart = _visible_chart(db, event, chart_id)
     if not chart:
         raise HTTPException(status_code=404, detail="谱面不存在")
+    generated = _generated_chart_download(db, chart, style="public")
+    if generated is not None:
+        return generated
     source = _resolve_archive(db, chart)
     if not source:
         raise HTTPException(status_code=404, detail="该谱面没有可下载的投稿文件")
@@ -271,6 +284,9 @@ def download_chart_metadata(chart_id: int, db: Session = Depends(get_db)) -> dic
     chart = _visible_chart(db, event, chart_id)
     if not chart:
         raise HTTPException(status_code=404, detail="谱面不存在")
+    generated = _generated_chart_metadata(db, chart, style="public", download_path=f"/guess-game/charts/{chart_id}/download")
+    if generated is not None:
+        return generated
     source = _resolve_archive(db, chart)
     if not source:
         raise HTTPException(status_code=404, detail="该谱面没有可下载的投稿文件")
@@ -565,49 +581,63 @@ def admin_import_charts(
 ) -> dict:
     event = get_current_event(db)
     storage_path, size = save_upload(file, f"events/{event.id}/admin-guess")
+    extracted_path = ""
+    result = None
     try:
-        parsed = parse_stored_archive(storage_path)
+        with TemporaryDirectory(prefix="zppz-admin-import-") as directory:
+            prepared = prepare_archive(absolute_storage_path(storage_path), Path(directory) / "assets")
+            parsed = prepared.parsed
+            archive = AdminGuessArchive(
+                event_id=event.id,
+                uploaded_by_id=user.id,
+                file_name=file.filename or "upload",
+                storage_path=storage_path,
+                file_size=size,
+            )
+            db.add(archive)
+            db.flush()
+            extracted_path = store_prepared_chart(
+                event_id=event.id,
+                source_kind="admin",
+                source_id=archive.id,
+                original_file_name=archive.file_name,
+                prepared=prepared,
+            )
+            archive.storage_path = extracted_path
+            result = sync_parsed_source(
+                db,
+                event_id=event.id,
+                source_type="admin",
+                source_id=archive.id,
+                file_name=archive.file_name,
+                storage_path=archive.storage_path,
+                parsed=parsed,
+                is_self_selected=False,
+            )
+            db.commit()
+            if get_settings().preview_enabled:
+                preview_bundle = build_preview_bundle(
+                    db,
+                    event_id=event.id,
+                    source_type="admin_archive",
+                    source_id=archive.id,
+                    source_storage_path=archive.storage_path,
+                    parsed=parsed,
+                )
+                commit_preview_nonfatal(db, preview_bundle)
     except ArchiveParseError as exc:
         delete_stored_file(storage_path)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    archive = AdminGuessArchive(
-        event_id=event.id,
-        uploaded_by_id=user.id,
-        file_name=file.filename or "upload",
-        storage_path=storage_path,
-        file_size=size,
-    )
-    result = None
-    try:
-        db.add(archive)
-        db.flush()
-        result = sync_parsed_source(
-            db,
-            event_id=event.id,
-            source_type="admin",
-            source_id=archive.id,
-            file_name=archive.file_name,
-            storage_path=archive.storage_path,
-            parsed=parsed,
-            is_self_selected=False,
-        )
-        db.commit()
-        if get_settings().preview_enabled:
-            preview_bundle = build_preview_bundle(
-                db,
-                event_id=event.id,
-                source_type="admin_archive",
-                source_id=archive.id,
-                source_storage_path=archive.storage_path,
-                parsed=parsed,
-            )
-            commit_preview_nonfatal(db, preview_bundle)
     except Exception:
         db.rollback()
         delete_stored_file(storage_path)
+        if extracted_path:
+            enqueue_chart_storage_deletion(db, extracted_path)
+            db.commit()
         if result and result.new_cover_path and result.new_cover_path not in result.previous_cover_paths:
             delete_cover_paths({result.new_cover_path})
         raise
+    delete_stored_file(storage_path)
     charts = list(
         db.scalars(
             select(GuessChart)
@@ -648,8 +678,7 @@ def admin_batch_delete_charts(
         db.rollback()
         raise
     delete_cover_paths(cover_paths)
-    for storage_path in storage_paths:
-        delete_stored_file(storage_path)
+    _delete_admin_chart_storage(db, storage_paths)
     return {"deleted": len(charts), "message": f"已删除 {len(charts)} 张谱面"}
 
 
@@ -682,8 +711,7 @@ def admin_delete_chart(chart_id: int, _: User = Depends(require_role("admin", "p
         db.rollback()
         raise
     delete_cover_paths(cover_paths)
-    for storage_path in storage_paths:
-        delete_stored_file(storage_path)
+    _delete_admin_chart_storage(db, storage_paths)
     return {"message": "谱面已删除"}
 
 
@@ -745,6 +773,16 @@ def _stage_delete_admin_charts(
             )
         )
     return cover_paths, storage_paths
+
+
+def _delete_admin_chart_storage(db: Session, storage_paths: set[str]) -> None:
+    from app.modules.chart_storage import enqueue_chart_storage_deletion
+    from app.modules.submissions.service import drain_storage_deletions
+
+    for storage_path in storage_paths:
+        enqueue_chart_storage_deletion(db, storage_path)
+    db.commit()
+    drain_storage_deletions(db)
 
 
 @admin_router.post("/parse-submissions")
@@ -879,6 +917,60 @@ def _selected_author_candidates(db: Session, event_id: int) -> list[tuple[int, s
     ]
 
 
+def _extracted_source(db: Session, chart: GuessChart):
+    from app.modules.chart_storage import is_extracted_storage
+
+    source_id = chart.source_submission_id
+    if source_id is None:
+        return None
+    if chart.source_submission_type in {"normal", "j", "exhibition"}:
+        submission = db.get(Submission, source_id)
+        if submission and submission.event_id == chart.event_id and is_extracted_storage(submission.storage_path):
+            return submission.storage_path, "chart-package.zip", ("submission", submission.id)
+        return None
+    if chart.source_submission_type == "admin":
+        archive = db.get(AdminGuessArchive, source_id)
+        if archive and archive.event_id == chart.event_id and is_extracted_storage(archive.storage_path):
+            return archive.storage_path, archive.file_name, ("admin", archive.id)
+    return None
+
+
+def _generated_chart_download(db: Session, chart: GuessChart, *, style: str):
+    from app.modules.chart_storage import chart_zip_response, zip_download_name
+
+    source = _extracted_source(db, chart)
+    if source is None:
+        return None
+    storage_path, file_name, _ = source
+    download_name = _chart_download_name(
+        chart,
+        "chart-package.zip" if style == "public" else zip_download_name(file_name),
+    )
+    return chart_zip_response(storage_path, download_name, style=style)
+
+
+def _generated_chart_metadata(db: Session, chart: GuessChart, *, style: str, download_path: str) -> dict | None:
+    from app.modules.chart_storage import chart_zip_size, zip_download_name
+
+    source = _extracted_source(db, chart)
+    if source is None:
+        return None
+    storage_path, file_name, _ = source
+    download_name = _chart_download_name(
+        chart,
+        "chart-package.zip" if style == "public" else zip_download_name(file_name),
+    )
+    try:
+        size = chart_zip_size(storage_path, style=style)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="该谱面没有可下载的投稿文件") from exc
+    return {
+        "download_url": f"{get_settings().api_prefix}{download_path}",
+        "file_name": download_name,
+        "file_size": size,
+    }
+
+
 def _resolve_archive(
     db: Session,
     chart: GuessChart,
@@ -933,7 +1025,14 @@ def _named_chart_downloads(
     skipped: list[str] = [f"谱面 ID {chart_id} 不存在" for chart_id in missing_ids]
     total_size = 0
     for chart in charts:
-        source = _resolve_archive(db, chart)
+        extracted = _extracted_source(db, chart)
+        if extracted is not None:
+            from app.modules.chart_storage import extracted_source_size
+
+            location, file_name, source_key = extracted
+            source = (location, "chart-package.zip", source_key, extracted_source_size(location), False)
+        else:
+            source = _resolve_archive(db, chart)
         if not source:
             skipped.append(f"ID {chart.id}《{chart.title}》没有投稿来源")
             continue
@@ -941,7 +1040,8 @@ def _named_chart_downloads(
         if source_key in seen_sources:
             skipped.append(f"ID {chart.id}《{chart.title}》与已选谱面共用投稿文件，已去重")
             continue
-        if not remote and not Path(location).is_file():
+        extracted = _extracted_source(db, chart)
+        if extracted is None and not remote and not Path(location).is_file():
             skipped.append(f"ID {chart.id}《{chart.title}》投稿文件不存在")
             continue
         seen_sources.add(source_key)
@@ -992,18 +1092,33 @@ def _prepare_chart_zip(
     charts: list[GuessChart],
     missing_ids: list[int],
 ) -> PreparedZip:
+    from tempfile import TemporaryDirectory
+
+    from app.modules.chart_storage import is_extracted_storage, write_chart_zip
+
     named, skipped = _named_chart_downloads(db, charts, missing_ids)
     entries: list[DownloadEntry] = []
-    for _chart, location, _file_name, file_size, remote, name in named:
-        if remote:
-            entries.append(
-                DownloadEntry(
-                    path=None,
-                    archive_name=name,
-                    data=get_object_store().chunks(str(location), file_size),
-                    data_size=file_size,
+    generated = TemporaryDirectory(prefix="zppz-guess-batch-")
+    try:
+        for index, (_chart, location, _file_name, file_size, remote, name) in enumerate(named):
+            if is_extracted_storage(str(location)):
+                target = Path(generated.name) / f"{index}.zip"
+                write_chart_zip(target, str(location), style="public")
+                entries.append(DownloadEntry(path=target, archive_name=name))
+            elif remote:
+                entries.append(
+                    DownloadEntry(
+                        path=None,
+                        archive_name=name,
+                        data=get_object_store().chunks(str(location), file_size),
+                        data_size=file_size,
+                    )
                 )
-            )
-        else:
-            entries.append(DownloadEntry(path=Path(location), archive_name=name))
-    return prepare_streaming_zip(entries, file_name="guess-charts.zip", report="\n".join(skipped))
+            else:
+                entries.append(DownloadEntry(path=Path(location), archive_name=name))
+        prepared = prepare_streaming_zip(entries, file_name="guess-charts.zip", report="\n".join(skipped))
+        prepared.cleanup = generated.cleanup
+        return prepared
+    except Exception:
+        generated.cleanup()
+        raise

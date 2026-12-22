@@ -58,11 +58,12 @@ class DownloadEntry:
     data_size: int | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class PreparedZip:
     stream: ZipStream
     file_name: str
     file_size: int
+    cleanup: object | None = None
 
     def response(self, download_token: str | None = None) -> StreamingResponse:
         headers = {
@@ -71,6 +72,10 @@ class PreparedZip:
             "Content-Length": str(self.file_size),
         }
         response = StreamingResponse(self.stream, media_type="application/zip", headers=headers)
+        if self.cleanup is not None:
+            from starlette.background import BackgroundTask
+
+            response.background = BackgroundTask(self.cleanup)
         if download_token:
             response.set_cookie(
                 key=f"{DOWNLOAD_COOKIE_PREFIX}{download_token}",

@@ -307,9 +307,10 @@ def reset_all_data(db: Session) -> dict:
                     )
                 ).all()
             )
+            from app.modules.chart_storage import enqueue_chart_storage_deletion
+
             for storage_path, public_storage_path in submission_objects:
-                enqueue_storage_deletion(db, storage_path)
-                enqueue_storage_deletion(db, public_storage_path)
+                enqueue_chart_storage_deletion(db, storage_path, public_storage_path)
             preview_objects = list(
                 db.execute(
                     select(
@@ -330,8 +331,10 @@ def reset_all_data(db: Session) -> dict:
                     )
                 ).all()
             )
+            from app.modules.chart_storage import enqueue_chart_storage_deletion
+
             for object_key in admin_archive_objects:
-                enqueue_storage_deletion(db, object_key)
+                enqueue_chart_storage_deletion(db, object_key)
             pending_objects = list(
                 db.scalars(
                     select(SubmissionUploadIntent.object_key).where(

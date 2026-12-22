@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
-from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import select
@@ -22,12 +21,11 @@ from app.models import (
     User,
 )
 from app.modules.banlist.service import enforce_song_allowed
-from app.modules.downloads import content_disposition
+from app.modules.chart_storage import enqueue_chart_storage_deletion, store_prepared_chart
 from app.modules.events.service import get_current_event
 from app.modules.guess_game.importer import (
     ArchiveParseError,
-    build_public_package,
-    parse_archive,
+    prepare_archive,
 )
 from app.modules.object_storage import get_object_store, materialized_object
 from app.modules.preview.service import build_preview_bundle, commit_preview_nonfatal
@@ -215,84 +213,72 @@ def _complete_intent(
     suffix = Path(intent.file_name).suffix.lower()
     try:
         with materialized_object(intent.object_key, suffix) as archive_path:
-            parsed = parse_archive(archive_path)
-            old_storage_path = row.storage_path if row else None
-            old_public_storage_path = row.public_storage_path if row else None
-            old_track = row.track if row else None
-            if intent.track == "j":
-                _demote_existing_j_track(db, event.id, row.user_id if row else user.id, row.id if row else None)
-            if row is None:
-                row = Submission(
-                    event_id=event.id,
-                    user_id=user.id,
-                    source_song_id=song.id if song else None,
-                    source_kind=source_kind,
-                    track=intent.track,
-                    file_name=intent.file_name,
-                    storage_path=intent.object_key,
-                    file_size=info.size,
-                )
-                db.add(row)
-                db.flush()
-            elif not intent.is_admin and row.source_song_id is None and intent.track != "exhibition":
-                raise HTTPException(status_code=422, detail="独立场外投稿不能改为普通或 J 投稿")
-
-            if row.id is None:
-                raise RuntimeError("submission id was not allocated")
-            final_source = f"events/{event.id}/submissions/{row.id}/source/{uuid4().hex}{suffix}"
-            final_public = f"events/{event.id}/submissions/{row.id}/public/{uuid4().hex}.zip"
-            created_keys: list[str] = []
-            try:
-                store.copy(
-                    intent.object_key,
-                    final_source,
-                    content_type=intent.content_type,
-                    content_disposition=content_disposition(intent.file_name),
-                )
-                created_keys.append(final_source)
-                with tempfile.TemporaryDirectory(prefix="zppz-public-") as directory:
-                    public_path = Path(directory) / "public.zip"
-                    build_public_package(public_path, parsed)
-                    store.put_file(
-                        final_public,
-                        public_path,
-                        content_type="application/zip",
-                        content_disposition=content_disposition("chart-package.zip"),
-                    )
-                    public_size = public_path.stat().st_size
-                created_keys.append(final_public)
-                row.track = intent.track
-                row.file_name = intent.file_name
-                row.storage_path = final_source
-                row.public_storage_path = final_public
-                row.public_file_size = public_size
-                row.public_package_status = "ready"
-                row.public_package_message = ""
-                row.file_size = info.size
-                row.track_duration_seconds = parsed.track_duration_seconds
-                row.has_readme = parsed.has_readme
-                row.source_kind = source_kind
-                intent.status = "completed"
-                intent.result_submission_id = row.id
-                _sync_and_commit(db, row, parsed, match_source_type=old_track)
-                if get_settings().preview_enabled:
-                    preview_bundle = build_preview_bundle(
-                        db,
+            with tempfile.TemporaryDirectory(prefix="zppz-complete-") as directory:
+                prepared = prepare_archive(archive_path, Path(directory) / "assets")
+                parsed = prepared.parsed
+                old_storage_path = row.storage_path if row else None
+                old_public_storage_path = row.public_storage_path if row else None
+                old_track = row.track if row else None
+                if intent.track == "j":
+                    _demote_existing_j_track(db, event.id, row.user_id if row else user.id, row.id if row else None)
+                if row is None:
+                    row = Submission(
                         event_id=event.id,
-                        source_type="submission",
-                        source_id=row.id,
-                        source_storage_path=final_source,
-                        parsed=parsed,
+                        user_id=user.id,
+                        source_song_id=song.id if song else None,
+                        source_kind=source_kind,
+                        track=intent.track,
+                        file_name=intent.file_name,
+                        storage_path=intent.object_key,
+                        file_size=info.size,
                     )
-                    commit_preview_nonfatal(db, preview_bundle)
-            except Exception:
-                db.rollback()
-                for key in created_keys:
-                    try:
-                        store.delete(key)
-                    except Exception:  # noqa: S110
-                        pass
-                raise
+                    db.add(row)
+                    db.flush()
+                elif not intent.is_admin and row.source_song_id is None and intent.track != "exhibition":
+                    raise HTTPException(status_code=422, detail="独立场外投稿不能改为普通或 J 投稿")
+
+                if row.id is None:
+                    raise RuntimeError("submission id was not allocated")
+                created_keys: list[str] = []
+                try:
+                    final_source = store_prepared_chart(
+                        event_id=event.id,
+                        source_kind="submission",
+                        source_id=row.id,
+                        original_file_name=intent.file_name,
+                        prepared=prepared,
+                    )
+                    created_keys.append(final_source)
+                    row.track = intent.track
+                    row.file_name = intent.file_name
+                    row.storage_path = final_source
+                    row.public_storage_path = None
+                    row.public_file_size = None
+                    row.public_package_status = "ready"
+                    row.public_package_message = ""
+                    row.file_size = info.size
+                    row.track_duration_seconds = parsed.track_duration_seconds
+                    row.has_readme = parsed.has_readme
+                    row.source_kind = source_kind
+                    intent.status = "completed"
+                    intent.result_submission_id = row.id
+                    _sync_and_commit(db, row, parsed, match_source_type=old_track)
+                    if get_settings().preview_enabled:
+                        preview_bundle = build_preview_bundle(
+                            db,
+                            event_id=event.id,
+                            source_type="submission",
+                            source_id=row.id,
+                            source_storage_path=final_source,
+                            parsed=parsed,
+                        )
+                        commit_preview_nonfatal(db, preview_bundle)
+                except Exception:
+                    db.rollback()
+                    for key in created_keys:
+                        enqueue_chart_storage_deletion(db, key)
+                    db.commit()
+                    raise
     except ArchiveParseError as exc:
         db.rollback()
         intent = db.get(SubmissionUploadIntent, intent.id)
@@ -308,8 +294,8 @@ def _complete_intent(
 
     enqueue_storage_deletion(db, intent.object_key)
     if old_storage_path and old_storage_path != row.storage_path:
-        enqueue_storage_deletion(db, old_storage_path)
-    if old_public_storage_path and old_public_storage_path != row.public_storage_path:
+        enqueue_chart_storage_deletion(db, old_storage_path, old_public_storage_path)
+    elif old_public_storage_path:
         enqueue_storage_deletion(db, old_public_storage_path)
     db.commit()
     background_tasks.add_task(drain_storage_deletions_in_background)

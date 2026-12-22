@@ -147,7 +147,16 @@ journalctl -u zppz-web-worker -u zppz-web -g contest_signals
 - CORS 至少允许正式站点 Origin 使用 `PUT`、`GET`、`HEAD`，允许请求头 `Content-Type`，并暴露 `ETag`。本地开发需要时可额外允许 `http://localhost:3000`。
 - 为 `pending/` 前缀设置上传 1 天后删除的生命周期规则。
 
-浏览器先获取短期预签名 URL，再把 ZIP、7z 或 RAR 投稿直接 `PUT` 到 R2。后端完成接口会依据 R2 `HEAD` 结果核对大小和 MIME，下载到临时目录执行原有压缩包安全校验，并生成随机 Key 的原包与公开包。单文件下载使用短期预签名 `GET`；批量下载仍由后端流式组合 ZIP。
+浏览器先获取短期预签名 URL，再把 ZIP、7z 或 RAR 投稿直接 `PUT` 到 R2。后端完成接口会依据 R2 `HEAD` 结果核对大小和 MIME，下载到临时目录执行原有压缩包安全校验，然后只保存一份解压后的谱面文件（含 README 等额外成员，并记录压缩包内原始路径和上传文件名）。原始压缩包、单独公开包和预览副本都不会在成功后继续保留。投稿者下载、管理端下载和归档下载会按需生成 ZIP，并尽量保留原始成员名；猜歌阶段的公开下载同样按需生成 ZIP，但成员名统一为 `maidata.txt`、`track.mp3` 等规范化名称。单文件下载由后端输出该 ZIP；批量下载仍由后端流式组合 ZIP。
+
+已有投稿不会在 `python -m app.prepare` 或部署时自动迁移。确认新版本已上线、并且要处理存量数据时，再手工执行：
+
+```bash
+./.venv/bin/python -m app.manage migrate-extracted-charts --dry-run
+./.venv/bin/python -m app.manage migrate-extracted-charts
+```
+
+该命令可重复执行。它会先写入并校验解压文件，只有校验通过后才删除对应的原始压缩包、公开包和预览副本。失败或中断时会保留尚未完成迁移的源文件。可用 `--limit` 和 `--event-id` 分批处理。不要在未确认的生产窗口里直接跑全量迁移。
 
 可在服务器应用目录手工验证当前配置：
 

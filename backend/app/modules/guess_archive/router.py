@@ -176,6 +176,49 @@ def _archive_payloads(db: Session, charts: list[GuessChart]) -> list[dict]:
     return payloads
 
 
+def _extracted_archive_source(db: Session, chart: GuessChart):
+    from app.modules.chart_storage import is_extracted_storage, zip_download_name
+
+    source_id = chart.source_submission_id
+    if source_id is not None and chart.source_submission_type in {"normal", "j", "exhibition"}:
+        submission = db.get(Submission, source_id)
+        if submission and submission.event_id == chart.event_id and is_extracted_storage(submission.storage_path):
+            return submission.storage_path, zip_download_name(submission.file_name), ("submission", int(submission.id))
+    if source_id is not None and chart.source_submission_type == "admin":
+        archive = db.get(AdminGuessArchive, source_id)
+        if archive and archive.event_id == chart.event_id and is_extracted_storage(archive.storage_path):
+            return archive.storage_path, zip_download_name(archive.file_name), ("admin", int(archive.id))
+    return None
+
+
+def _generated_archive_download(db: Session, chart: GuessChart):
+    from app.modules.chart_storage import chart_zip_response
+
+    source = _extracted_archive_source(db, chart)
+    if source is None:
+        return None
+    storage_path, file_name, _ = source
+    return chart_zip_response(storage_path, _chart_download_name(chart, file_name), style="original")
+
+
+def _generated_archive_metadata(db: Session, chart: GuessChart) -> dict | None:
+    from app.modules.chart_storage import chart_zip_size
+
+    source = _extracted_archive_source(db, chart)
+    if source is None:
+        return None
+    storage_path, file_name, _ = source
+    try:
+        size = chart_zip_size(storage_path, style="original")
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="该谱面没有可下载的原始文件") from exc
+    return {
+        "download_url": f"{get_settings().api_prefix}/guess-archive/charts/{chart.id}/download",
+        "file_name": _chart_download_name(chart, file_name),
+        "file_size": size,
+    }
+
+
 def _resolve_original_archive(
     db: Session,
     chart: GuessChart,
@@ -262,7 +305,14 @@ def _named_archive_downloads(
     skipped: list[str] = [f"谱面 ID {chart_id} 不存在或未归档" for chart_id in missing_ids]
     total_size = 0
     for chart in charts:
-        source = _resolve_original_archive(db, chart)
+        extracted = _extracted_archive_source(db, chart)
+        if extracted is not None:
+            from app.modules.chart_storage import extracted_source_size
+
+            location, file_name, source_key = extracted
+            source = (location, file_name, source_key, extracted_source_size(location), False)
+        else:
+            source = _resolve_original_archive(db, chart)
         if not source:
             skipped.append(f"ID {chart.id}《{chart.title}》没有可用原始包")
             continue
@@ -270,7 +320,7 @@ def _named_archive_downloads(
         if source_key in seen_sources:
             skipped.append(f"ID {chart.id}《{chart.title}》与已选谱面共用原始包，已去重")
             continue
-        if not remote and not Path(location).is_file():
+        if extracted is None and not remote and not Path(location).is_file():
             skipped.append(f"ID {chart.id}《{chart.title}》原始包文件不存在")
             continue
         seen_sources.add(source_key)
@@ -321,21 +371,36 @@ def _prepare_archive_zip(
     charts: list[GuessChart],
     missing_ids: list[int],
 ) -> PreparedZip:
+    from tempfile import TemporaryDirectory
+
+    from app.modules.chart_storage import is_extracted_storage, write_chart_zip
+
     named, skipped = _named_archive_downloads(db, charts, missing_ids)
     entries: list[DownloadEntry] = []
-    for _chart, location, _file_name, file_size, remote, name in named:
-        if remote:
-            entries.append(
-                DownloadEntry(
-                    path=None,
-                    archive_name=name,
-                    data=get_object_store().chunks(str(location), file_size),
-                    data_size=file_size,
+    generated = TemporaryDirectory(prefix="zppz-archive-batch-")
+    try:
+        for index, (_chart, location, _file_name, file_size, remote, name) in enumerate(named):
+            if is_extracted_storage(str(location)):
+                target = Path(generated.name) / f"{index}.zip"
+                write_chart_zip(target, str(location), style="original")
+                entries.append(DownloadEntry(path=target, archive_name=name))
+            elif remote:
+                entries.append(
+                    DownloadEntry(
+                        path=None,
+                        archive_name=name,
+                        data=get_object_store().chunks(str(location), file_size),
+                        data_size=file_size,
+                    )
                 )
-            )
-        else:
-            entries.append(DownloadEntry(path=Path(location), archive_name=name))
-    return prepare_streaming_zip(entries, file_name="archive-charts.zip", report="\n".join(skipped))
+            else:
+                entries.append(DownloadEntry(path=Path(location), archive_name=name))
+        prepared = prepare_streaming_zip(entries, file_name="archive-charts.zip", report="\n".join(skipped))
+        prepared.cleanup = generated.cleanup
+        return prepared
+    except Exception:
+        generated.cleanup()
+        raise
 
 
 def _chart_cover_file(chart: GuessChart) -> Path:
@@ -404,7 +469,7 @@ def download_charts_metadata(
 ) -> dict:
     charts, missing_ids, chart_ids = _select_archive_chart_downloads(db, ids)
     store = get_object_store()
-    if store.backend == "r2":
+    if store.backend == "r2" and not any(_extracted_archive_source(db, chart) for chart in charts):
         files = _archive_r2_downloads(db, charts, missing_ids)
         return {
             "download_url": "",
@@ -413,11 +478,14 @@ def download_charts_metadata(
             "files": files,
         }
     prepared = _prepare_archive_zip(db, charts, missing_ids)
+    file_size = prepared.file_size
+    if prepared.cleanup is not None:
+        prepared.cleanup()
     query = urlencode({"ids": ",".join(str(item) for item in chart_ids)})
     return {
         "download_url": f"{get_settings().api_prefix}/guess-archive/charts/download.zip?{query}",
         "file_name": prepared.file_name,
-        "file_size": prepared.file_size,
+        "file_size": file_size,
     }
 
 
@@ -449,6 +517,9 @@ def chart_cover_thumb(chart_id: int, db: Session = Depends(get_db)):
 @router.get("/charts/{chart_id}/download")
 def download_chart(chart_id: int, db: Session = Depends(get_db)):
     chart = _archived_chart(db, chart_id)
+    generated = _generated_archive_download(db, chart)
+    if generated is not None:
+        return generated
     source = _resolve_original_archive(db, chart)
     if not source:
         raise HTTPException(status_code=404, detail="该谱面没有可下载的原始文件")
@@ -466,6 +537,9 @@ def download_chart(chart_id: int, db: Session = Depends(get_db)):
 @router.get("/charts/{chart_id}/download-metadata", response_model=DownloadPreparation)
 def download_chart_metadata(chart_id: int, db: Session = Depends(get_db)) -> dict:
     chart = _archived_chart(db, chart_id)
+    generated = _generated_archive_metadata(db, chart)
+    if generated is not None:
+        return generated
     source = _resolve_original_archive(db, chart)
     if not source:
         raise HTTPException(status_code=404, detail="该谱面没有可下载的原始文件")

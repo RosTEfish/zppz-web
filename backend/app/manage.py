@@ -92,6 +92,13 @@ def main(argv: list[str] | None = None) -> int:
         "worker-recover",
         help="requeue processing jobs after the previous worker has been stopped",
     )
+    migrate_parser = subparsers.add_parser(
+        "migrate-extracted-charts",
+        help="extract stored chart archives into member files; delete sources only after verification",
+    )
+    migrate_parser.add_argument("--dry-run", action="store_true", help="report planned work without writing")
+    migrate_parser.add_argument("--limit", type=int, default=None, help="maximum charts to inspect")
+    migrate_parser.add_argument("--event-id", type=int, default=None, help="restrict migration to one event")
     args = parser.parse_args(argv)
 
     if args.command == "set-owner":
@@ -169,6 +176,27 @@ def main(argv: list[str] | None = None) -> int:
             db.commit()
         print(f"worker recovery queued {result.rowcount} interrupted job(s)")
         return 0
+
+    if args.command == "migrate-extracted-charts":
+        from app.modules.chart_migration import migrate_extracted_charts
+
+        with SessionLocal() as db:
+            result = migrate_extracted_charts(
+                db,
+                dry_run=args.dry_run,
+                limit=args.limit,
+                event_id=args.event_id,
+            )
+        print(
+            "extracted chart migration "
+            f"{'dry-run ' if args.dry_run else ''}"
+            f"scanned={result.scanned} migrated={result.migrated} "
+            f"already_extracted={result.already_extracted} skipped={result.skipped} "
+            f"failed={result.failed} deleted_sources={result.deleted_sources}"
+        )
+        for error in result.errors:
+            print(error)
+        return 1 if result.failed else 0
 
     parser.error("unknown command")
     return 2

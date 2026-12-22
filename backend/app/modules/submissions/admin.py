@@ -251,8 +251,12 @@ def admin_batch_delete_submissions(
             if public_storage_path:
                 public_storage_paths.add(public_storage_path)
             cover_paths.update(row_cover_paths)
-        for storage_path in storage_paths | public_storage_paths:
-            enqueue_storage_deletion(db, storage_path)
+        from app.modules.chart_storage import enqueue_chart_storage_deletion
+
+        for storage_path in storage_paths:
+            enqueue_chart_storage_deletion(db, storage_path)
+        for public_storage_path in public_storage_paths:
+            enqueue_storage_deletion(db, public_storage_path)
         db.commit()
     except Exception:
         db.rollback()
@@ -336,6 +340,9 @@ def admin_download_metadata(
     event = get_current_event(db)
     rows, selected_ids, selected_tracks = _select_admin_downloads(db, event.id, ids, tracks, track)
     prepared = _prepare_submission_zip(rows, "submissions.zip")
+    file_size = prepared.file_size
+    if prepared.cleanup is not None:
+        prepared.cleanup()
     params: dict[str, str] = {}
     if selected_ids is not None:
         params["ids"] = ",".join(str(item) for item in selected_ids)
@@ -346,7 +353,7 @@ def admin_download_metadata(
     return {
         "download_url": f"{base_url}?{query}" if query else base_url,
         "file_name": prepared.file_name,
-        "file_size": prepared.file_size,
+        "file_size": file_size,
     }
 
 
@@ -385,6 +392,10 @@ def admin_download_submission(
     row = db.get(Submission, submission_id)
     if not row or row.event_id != event.id:
         raise HTTPException(status_code=404, detail="投稿不存在")
+    from app.modules.chart_storage import chart_zip_response, is_extracted_storage, zip_download_name
+
+    if is_extracted_storage(row.storage_path):
+        return chart_zip_response(row.storage_path, zip_download_name(row.file_name), style="original")
     store = get_object_store()
     download_url = store.create_download_url(row.storage_path, row.file_name)
     if download_url:
@@ -404,6 +415,18 @@ def admin_download_submission_metadata(
     row = db.get(Submission, submission_id)
     if not row or row.event_id != event.id:
         raise HTTPException(status_code=404, detail="投稿不存在")
+    from app.modules.chart_storage import chart_zip_size, is_extracted_storage, zip_download_name
+
+    if is_extracted_storage(row.storage_path):
+        try:
+            size = chart_zip_size(row.storage_path, style="original")
+        except Exception as exc:
+            raise HTTPException(status_code=404, detail="投稿文件不存在") from exc
+        return {
+            "download_url": f"{get_settings().api_prefix}/admin/submissions/{submission_id}/download",
+            "file_name": zip_download_name(row.file_name),
+            "file_size": size,
+        }
     store = get_object_store()
     try:
         info = store.head(row.storage_path)

@@ -269,7 +269,6 @@ def test_golden_register_login_logout_session(client: TestClient):
 def test_golden_submit_list_and_download_chart(client: TestClient):
     submitted = submit_chart(client)
     submission = submitted["submission"]
-    payload = submitted["payload"]
 
     mine = client.get("/api/v1/submissions")
     assert mine.status_code == 200, mine.text
@@ -286,10 +285,12 @@ def test_golden_submit_list_and_download_chart(client: TestClient):
     metadata = client.get(f"/api/v1/submissions/{submission['id']}/download-metadata")
     assert metadata.status_code == 200, metadata.text
     assert metadata.json()["file_name"] == "golden.zip"
-    assert metadata.json()["file_size"] == len(payload)
+    assert metadata.json()["file_size"] > 0
     downloaded = client.get(metadata.json()["download_url"])
     assert downloaded.status_code == 200, downloaded.text
-    assert downloaded.content == payload
+    with ZipFile(BytesIO(downloaded.content)) as archive:
+        assert "nested/maidata.txt" in archive.namelist()
+        assert archive.read("nested/bg.png") == PNG_COVER
     assert downloaded.headers["content-encoding"] == "identity"
     assert downloaded.headers["x-accel-buffering"] == "no"
 
@@ -317,7 +318,8 @@ def test_golden_submit_list_and_download_chart(client: TestClient):
         names = archive.namelist()
         assert len(names) == 1
         assert names[0].startswith(f"normal_{submitted['player_code']}_")
-        assert archive.read(names[0]) == payload
+        with ZipFile(BytesIO(archive.read(names[0]))) as inner:
+            assert "nested/maidata.txt" in inner.namelist()
 
     register(client, "outsider", "participant")
     assert client.get("/api/v1/auth/me").json()["user"]["identity"] == "guest"
