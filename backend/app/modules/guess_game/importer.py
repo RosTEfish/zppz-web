@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import re
-import shutil
-import stat
 import warnings
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -19,18 +17,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import AdminGuessArchive, GuessChart, ImportIssue, JTrackSubmission, Submission
+from app.modules.guess_game.sevenzip import (
+    MISSING_SEVENZIP_ERROR,
+    ListedMember,
+    extract_listed_members,
+    list_archive_members,
+)
 from app.modules.simai.maidata_format import format_maidata_bytes
-
-try:
-    import py7zr
-except ImportError:  # pragma: no cover - exercised only in incomplete local installs
-    py7zr = None
-
-try:
-    import rarfile
-except ImportError:  # pragma: no cover - exercised only in incomplete local installs
-    rarfile = None
-
 
 SUPPORTED_ARCHIVE_SUFFIXES = {".zip", ".7z", ".rar"}
 COVER_SUFFIXES = {".png", ".jpg", ".webp"}
@@ -279,6 +272,82 @@ def _validate_archive_sizes(entries: list[tuple[str, int, int]]) -> None:
             raise ArchiveParseError(f"{PurePosixPath(name).name} 压缩倍率过高")
 
 
+def _sevenzip_error(exc: Exception, suffix: str) -> ArchiveParseError:
+    message = str(exc).strip()
+    if message in {
+        "不支持加密压缩包",
+        "archive cannot contain symbolic links",
+        "压缩包包含不安全路径",
+        MISSING_SEVENZIP_ERROR,
+    } or message.startswith("谱面校验超时") or message.endswith("大小超出限制"):
+        return ArchiveParseError(message)
+    if message.startswith("无法启动 7z"):
+        return ArchiveParseError(message)
+    label = suffix.removeprefix(".").upper() or "压缩包"
+    if suffix == ".zip" and "损坏" not in message:
+        return ArchiveParseError(f"ZIP 压缩包解析失败: {message}")
+    return ArchiveParseError(f"{label} 压缩包解析失败: {message}")
+
+
+def _packed_size_for_ratio(suffix: str, uncompressed: int, compressed: int) -> int:
+    if suffix == ".7z" and compressed <= 0:
+        return uncompressed or 1
+    return compressed
+
+
+def _list_safe_archive_members(path: Path) -> list[ListedMember]:
+    suffix = path.suffix.lower()
+    if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
+        raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
+    try:
+        listed = list_archive_members(path)
+    except ArchiveParseError:
+        raise
+    except Exception as exc:
+        raise _sevenzip_error(exc, suffix) from exc
+
+    members: list[ListedMember] = []
+    seen: set[str] = set()
+    size_entries: list[tuple[str, int, int]] = []
+    total_uncompressed = 0
+    for item in listed:
+        if item.is_directory:
+            continue
+        if item.symlink:
+            raise ArchiveParseError("archive cannot contain symbolic links")
+        if item.encrypted:
+            raise ArchiveParseError("不支持加密压缩包")
+        name = _validate_member_name(item.listed_name)
+        if name in seen:
+            raise ArchiveParseError("压缩包包含重复文件名")
+        seen.add(name)
+        packed = _packed_size_for_ratio(suffix, item.uncompressed, item.compressed)
+        size_entries.append((item.listed_name, item.uncompressed, packed))
+        total_uncompressed += item.uncompressed
+        members.append(replace(item, name=name))
+    _validate_archive_sizes(size_entries)
+    if suffix == ".7z" and total_uncompressed and total_uncompressed / max(path.stat().st_size, 1) > MAX_COMPRESSION_RATIO:
+        raise ArchiveParseError("7z 压缩包总压缩倍率过高")
+    return members
+
+
+def _extract_safe_archive_members(path: Path, destination: Path) -> dict[str, Path]:
+    members = _list_safe_archive_members(path)
+    if not members:
+        raise ArchiveParseError("压缩包缺少 maidata.txt")
+    try:
+        return extract_listed_members(
+            path,
+            members,
+            destination,
+            max_member_bytes=MAX_MEMBER_BYTES,
+        )
+    except ArchiveParseError:
+        raise
+    except Exception as exc:
+        raise _sevenzip_error(exc, path.suffix.lower()) from exc
+
+
 def _audio_duration(path: Path, name: str) -> float:
     try:
         audio = MutagenFile(path)
@@ -441,51 +510,19 @@ def _copy_public_files(parsed: ParsedArchive, destination: ZipFile) -> None:
     if parsed.archive_path is None:
         raise ArchiveParseError("投稿压缩包路径无效")
     suffix = parsed.archive_path.suffix.lower()
-    if suffix == ".zip":
-        with ZipFile(parsed.archive_path, "r") as source:
-            by_original_name = {
-                getattr(info, "orig_filename", info.filename): info
-                for info in source.infolist()
-            }
-            for member in parsed.public_files:
-                source_info = by_original_name.get(member.member_name)
-                if source_info is None:
-                    raise ArchiveParseError(f"公共包源文件缺少 {PurePosixPath(member.member_name).name}")
-                with source.open(source_info, "r") as input_file:
-                    if member.output_name == "maidata.txt":
-                        _write_formatted_maidata(destination, input_file.read())
-                    else:
-                        with destination.open(member.output_name, "w") as output_file:
-                            _copy_stream(input_file, output_file)
-        return
-    if suffix == ".rar":
-        if rarfile is None:
-            raise ArchiveParseError("服务器未安装 rarfile，无法解析 RAR 文件")
-        with rarfile.RarFile(parsed.archive_path, mode="r") as source:
-            for member in parsed.public_files:
-                with source.open(member.member_name, "r") as input_file:
-                    if member.output_name == "maidata.txt":
-                        _write_formatted_maidata(destination, input_file.read())
-                    else:
-                        with destination.open(member.output_name, "w") as output_file:
-                            _copy_stream(input_file, output_file)
-        return
-    if suffix == ".7z":
-        if py7zr is None:
-            raise ArchiveParseError("服务器未安装 py7zr，无法解析 7z 文件")
-        with TemporaryDirectory(prefix="zppz-public-") as temporary_dir:
-            root = Path(temporary_dir)
-            with py7zr.SevenZipFile(parsed.archive_path, mode="r") as source:
-                source.extract(path=root, targets=[member.member_name for member in parsed.public_files])
-            for member in parsed.public_files:
-                extracted = root / Path(*PurePosixPath(member.member_name).parts)
-                if member.output_name == "maidata.txt":
-                    _write_formatted_maidata(destination, extracted.read_bytes())
-                else:
-                    with extracted.open("rb") as input_file, destination.open(member.output_name, "w") as output_file:
-                        _copy_stream(input_file, output_file)
-        return
-    raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
+    if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
+        raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
+    with TemporaryDirectory(prefix="zppz-public-") as temporary_dir:
+        extracted = _extract_safe_archive_members(parsed.archive_path, Path(temporary_dir))
+        for member in parsed.public_files:
+            source = extracted.get(_normalized_member_name(member.member_name))
+            if source is None:
+                raise ArchiveParseError(f"公共包源文件缺少 {PurePosixPath(member.member_name).name}")
+            if member.output_name == "maidata.txt":
+                _write_formatted_maidata(destination, source.read_bytes())
+            else:
+                with source.open("rb") as input_file, destination.open(member.output_name, "w") as output_file:
+                    _copy_stream(input_file, output_file)
 
 
 def extract_public_files(parsed: ParsedArchive, destination: Path) -> dict[str, Path]:
@@ -494,45 +531,17 @@ def extract_public_files(parsed: ParsedArchive, destination: Path) -> dict[str, 
         raise ArchiveParseError("投稿压缩包路径无效")
     destination.mkdir(parents=True, exist_ok=True)
     suffix = parsed.archive_path.suffix.lower()
-    if suffix == ".zip":
-        with ZipFile(parsed.archive_path, "r") as source:
-            by_original_name = {
-                getattr(info, "orig_filename", info.filename): info
-                for info in source.infolist()
-            }
-            for member in parsed.public_files:
-                source_info = by_original_name.get(member.member_name)
-                if source_info is None:
-                    raise ArchiveParseError(f"预览源文件缺少 {PurePosixPath(member.member_name).name}")
-                with source.open(source_info, "r") as input_file, (destination / member.output_name).open("wb") as output_file:
-                    _copy_stream(input_file, output_file)
-    elif suffix == ".rar":
-        if rarfile is None:
-            raise ArchiveParseError("服务器未安装 rarfile，无法解析 RAR 文件")
-        with rarfile.RarFile(parsed.archive_path, mode="r") as source:
-            for member in parsed.public_files:
-                with source.open(member.member_name, "r") as input_file, (destination / member.output_name).open("wb") as output_file:
-                    _copy_stream(input_file, output_file)
-    elif suffix == ".7z":
-        if py7zr is None:
-            raise ArchiveParseError("服务器未安装 py7zr，无法解析 7z 文件")
-        with TemporaryDirectory(prefix="zppz-preview-extract-") as temporary_dir:
-            root = Path(temporary_dir)
-            with py7zr.SevenZipFile(parsed.archive_path, mode="r") as source:
-                source.extract(path=root, targets=[member.member_name for member in parsed.public_files])
-            for member in parsed.public_files:
-                extracted = root / Path(*PurePosixPath(member.member_name).parts)
-                with extracted.open("rb") as input_file, (destination / member.output_name).open("wb") as output_file:
-                    _copy_stream(input_file, output_file)
-    else:
+    if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
         raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
+    with TemporaryDirectory(prefix="zppz-preview-extract-") as temporary_dir:
+        extracted = _extract_safe_archive_members(parsed.archive_path, Path(temporary_dir))
+        for member in parsed.public_files:
+            source = extracted.get(_normalized_member_name(member.member_name))
+            if source is None:
+                raise ArchiveParseError(f"预览源文件缺少 {PurePosixPath(member.member_name).name}")
+            with source.open("rb") as input_file, (destination / member.output_name).open("wb") as output_file:
+                _copy_stream(input_file, output_file)
     return {member.output_name: destination / member.output_name for member in parsed.public_files}
-
-
-def _member_output_path(destination: Path, member_name: str) -> Path:
-    target = destination / "members" / Path(*PurePosixPath(member_name).parts)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    return target
 
 
 def extract_all_archive_members(path: Path, destination: Path) -> dict[str, Path]:
@@ -541,94 +550,7 @@ def extract_all_archive_members(path: Path, destination: Path) -> dict[str, Path
     if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
         raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
     destination.mkdir(parents=True, exist_ok=True)
-    members: dict[str, Path] = {}
-
-    def record(name: str, target: Path) -> None:
-        if name in members:
-            raise ArchiveParseError("压缩包包含重复文件名")
-        members[name] = target
-
-    try:
-        if suffix == ".zip":
-            from zipfile import BadZipFile
-
-            try:
-                with ZipFile(path, "r") as archive:
-                    infos = [info for info in archive.infolist() if not info.is_dir()]
-                    if any(info.flag_bits & 0x1 for info in infos):
-                        raise ArchiveParseError("不支持加密压缩包")
-                    if any(stat.S_ISLNK(info.external_attr >> 16) for info in infos):
-                        raise ArchiveParseError("archive cannot contain symbolic links")
-                    _validate_archive_sizes([
-                        (getattr(info, "orig_filename", info.filename), info.file_size, info.compress_size)
-                        for info in infos
-                    ])
-                    for info in infos:
-                        name = _validate_member_name(getattr(info, "orig_filename", info.filename))
-                        target = _member_output_path(destination, name)
-                        with archive.open(info, "r") as source, target.open("wb") as output:
-                            _copy_stream(source, output, max_bytes=MAX_MEMBER_BYTES, label=name)
-                        record(name, target)
-            except BadZipFile as exc:
-                raise ArchiveParseError("ZIP 压缩包已损坏") from exc
-        elif suffix == ".7z":
-            if py7zr is None:
-                raise ArchiveParseError("服务器未安装 py7zr，无法解析 7z 文件")
-            with py7zr.SevenZipFile(path, mode="r") as archive:
-                if archive.needs_password():
-                    raise ArchiveParseError("不支持加密压缩包")
-                infos = [info for info in archive.list() if not getattr(info, "is_directory", False)]
-                if any(getattr(info, "is_symlink", False) for info in infos):
-                    raise ArchiveParseError("archive cannot contain symbolic links")
-                _validate_archive_sizes([
-                    (
-                        str(info.filename),
-                        int(getattr(info, "uncompressed", 0) or 0),
-                        int(getattr(info, "compressed", 0) or getattr(info, "uncompressed", 0) or 1),
-                    )
-                    for info in infos
-                ])
-                total = sum(int(getattr(info, "uncompressed", 0) or 0) for info in infos)
-                if total and total / max(path.stat().st_size, 1) > MAX_COMPRESSION_RATIO:
-                    raise ArchiveParseError("7z 压缩包总压缩倍率过高")
-                names = [_validate_member_name(str(info.filename)) for info in infos]
-                raw = destination / ".all-raw"
-                raw.mkdir(exist_ok=True)
-                archive.extract(path=raw, targets=[str(info.filename) for info in infos])
-                for info, name in zip(infos, names, strict=True):
-                    extracted = raw / Path(*PurePosixPath(_normalized_member_name(str(info.filename))).parts)
-                    if not extracted.is_file():
-                        raise ArchiveParseError(f"7z 压缩包无法读取 {PurePosixPath(name).name}")
-                    if extracted.stat().st_size > MAX_MEMBER_BYTES:
-                        raise ArchiveParseError(f"{PurePosixPath(name).name} 大小超出限制")
-                    target = _member_output_path(destination, name)
-                    shutil.move(str(extracted), target)
-                    record(name, target)
-                shutil.rmtree(raw, ignore_errors=True)
-        else:
-            if rarfile is None:
-                raise ArchiveParseError("服务器未安装 rarfile，无法解析 RAR 文件")
-            with rarfile.RarFile(path, mode="r") as archive:
-                infos = [info for info in archive.infolist() if not info.isdir()]
-                if archive.needs_password():
-                    raise ArchiveParseError("不支持加密压缩包")
-                if any(getattr(info, "is_symlink", lambda: False)() for info in infos):
-                    raise ArchiveParseError("archive cannot contain symbolic links")
-                _validate_archive_sizes([(info.filename, info.file_size, info.compress_size) for info in infos])
-                for info in infos:
-                    name = _validate_member_name(info.filename)
-                    target = _member_output_path(destination, name)
-                    with archive.open(info, "r") as source, target.open("wb") as output:
-                        _copy_stream(source, output, max_bytes=MAX_MEMBER_BYTES, label=name)
-                    record(name, target)
-        if not members:
-            raise ArchiveParseError("压缩包缺少 maidata.txt")
-        return members
-    except ArchiveParseError:
-        raise
-    except Exception as exc:
-        label = suffix.removeprefix(".").upper()
-        raise ArchiveParseError(f"{label} 压缩包解析失败: {exc}") from exc
+    return _extract_safe_archive_members(path, destination)
 
 
 def _attach_members(prepared: PreparedArchive, members: dict[str, Path]) -> PreparedArchive:
@@ -692,19 +614,6 @@ def prepare_archive(path: Path, destination: Path) -> PreparedArchive:
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
         raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
-    # Prefer the killable Rust sandbox for zip/7z when the binary is available.
-    # RAR stays on the Python path because the validator intentionally omits it.
-    if suffix in {".zip", ".7z"}:
-        from app.modules.guess_game.chart_validate import (
-            prepare_archive_with_rust,
-            rust_prepare_available,
-        )
-
-        if rust_prepare_available(path):
-            prepared = prepare_archive_with_rust(path, destination)
-            if prepared.members:
-                return prepared
-            return _attach_members(prepared, extract_all_archive_members(path, destination))
     destination.mkdir(parents=True, exist_ok=True)
     files: dict[str, Path] = {}
 
@@ -714,112 +623,25 @@ def prepare_archive(path: Path, destination: Path) -> PreparedArchive:
         return _public_file_name(kind, member_name)
 
     try:
-        if suffix == ".zip":
-            from zipfile import BadZipFile
-
-            try:
-                with ZipFile(path, "r") as archive:
-                    infos = [info for info in archive.infolist() if not info.is_dir()]
-                    if any(info.flag_bits & 0x1 for info in infos):
-                        raise ArchiveParseError("不支持加密压缩包")
-                    if any(stat.S_ISLNK(info.external_attr >> 16) for info in infos):
-                        raise ArchiveParseError("archive cannot contain symbolic links")
-                    _validate_archive_sizes([
-                        (getattr(info, "orig_filename", info.filename), info.file_size, info.compress_size)
-                        for info in infos
-                    ])
-                    by_name = {
-                        _validate_member_name(getattr(info, "orig_filename", info.filename)): info
-                        for info in infos
-                    }
-                    maidata, track, cover, video = _normalized_selection(list(by_name))
-                    _validate_target_size(maidata, by_name[maidata].file_size, MAX_MAIDATA_BYTES)
-                    _validate_target_size(cover, by_name[cover].file_size, MAX_COVER_BYTES)
-                    selected = (("maidata", maidata), ("track", track), ("bg", cover))
-                    if video:
-                        selected += (("video", video),)
-                    for kind, name in selected:
-                        target_name = output_name(kind, name)
-                        target = destination / target_name
-                        with archive.open(by_name[name], "r") as source, target.open("wb") as output:
-                            _copy_stream(
-                                source,
-                                output,
-                                max_bytes=_selected_member_limit(kind),
-                                label=name,
-                            )
-                        files[target_name] = target
-            except BadZipFile as exc:
-                raise ArchiveParseError("ZIP 压缩包已损坏") from exc
-        elif suffix == ".7z":
-            if py7zr is None:
-                raise ArchiveParseError("服务器未安装 py7zr，无法解析 7z 文件")
-            with py7zr.SevenZipFile(path, mode="r") as archive:
-                if archive.needs_password():
-                    raise ArchiveParseError("不支持加密压缩包")
-                infos = [info for info in archive.list() if not getattr(info, "is_directory", False)]
-                if any(getattr(info, "is_symlink", False) for info in infos):
-                    raise ArchiveParseError("archive cannot contain symbolic links")
-                _validate_archive_sizes([
-                    (
-                        str(info.filename),
-                        int(getattr(info, "uncompressed", 0) or 0),
-                        int(getattr(info, "compressed", 0) or getattr(info, "uncompressed", 0) or 1),
-                    )
-                    for info in infos
-                ])
-                total = sum(int(getattr(info, "uncompressed", 0) or 0) for info in infos)
-                if total and total / max(path.stat().st_size, 1) > MAX_COMPRESSION_RATIO:
-                    raise ArchiveParseError("7z 压缩包总压缩倍率过高")
-                by_name = {_validate_member_name(str(info.filename)): info for info in infos}
-                maidata, track, cover, video = _normalized_selection(list(by_name))
-                _validate_target_size(maidata, getattr(by_name[maidata], "uncompressed", None), MAX_MAIDATA_BYTES)
-                _validate_target_size(cover, getattr(by_name[cover], "uncompressed", None), MAX_COVER_BYTES)
-                selected_names = [maidata, track, cover] + ([video] if video else [])
-                raw = destination / ".raw"
-                raw.mkdir()
-                archive.extract(path=raw, targets=[str(by_name[name].filename) for name in selected_names])
-                kinds = ["maidata", "track", "bg"] + (["video"] if video else [])
-                for kind, name in zip(kinds, selected_names, strict=True):
-                    extracted = raw / Path(*PurePosixPath(_normalized_member_name(str(by_name[name].filename))).parts)
-                    if not extracted.is_file():
-                        raise ArchiveParseError(f"7z 压缩包无法读取 {PurePosixPath(name).name}")
-                    if extracted.stat().st_size > _selected_member_limit(kind):
-                        raise ArchiveParseError(f"{PurePosixPath(name).name} 大小超出限制")
-                    target_name = output_name(kind, name)
-                    target = destination / target_name
-                    shutil.move(str(extracted), target)
-                    files[target_name] = target
-                shutil.rmtree(raw, ignore_errors=True)
-        else:
-            if rarfile is None:
-                raise ArchiveParseError("服务器未安装 rarfile，无法解析 RAR 文件")
-            with rarfile.RarFile(path, mode="r") as archive:
-                infos = [info for info in archive.infolist() if not info.isdir()]
-                if archive.needs_password():
-                    raise ArchiveParseError("不支持加密压缩包")
-                if any(getattr(info, "is_symlink", lambda: False)() for info in infos):
-                    raise ArchiveParseError("archive cannot contain symbolic links")
-                _validate_archive_sizes([(info.filename, info.file_size, info.compress_size) for info in infos])
-                by_name = {_validate_member_name(info.filename): info for info in infos}
-                maidata, track, cover, video = _normalized_selection(list(by_name))
-                _validate_target_size(maidata, by_name[maidata].file_size, MAX_MAIDATA_BYTES)
-                _validate_target_size(cover, by_name[cover].file_size, MAX_COVER_BYTES)
-                selected = (("maidata", maidata), ("track", track), ("bg", cover))
-                if video:
-                    selected += (("video", video),)
-                for kind, name in selected:
-                    target_name = output_name(kind, name)
-                    target = destination / target_name
-                    with archive.open(by_name[name], "r") as source, target.open("wb") as output:
-                        _copy_stream(
-                            source,
-                            output,
-                            max_bytes=_selected_member_limit(kind),
-                            label=name,
-                        )
-                        files[target_name] = target
-        return _attach_members(_prepared_result(path, files), extract_all_archive_members(path, destination))
+        members = extract_all_archive_members(path, destination)
+        maidata, track, cover, video = _normalized_selection(list(members))
+        _validate_target_size(maidata, members[maidata].stat().st_size, MAX_MAIDATA_BYTES)
+        _validate_target_size(cover, members[cover].stat().st_size, MAX_COVER_BYTES)
+        selected = (("maidata", maidata), ("track", track), ("bg", cover))
+        if video:
+            selected += (("video", video),)
+        for kind, name in selected:
+            target_name = output_name(kind, name)
+            target = destination / target_name
+            with members[name].open("rb") as source, target.open("wb") as output:
+                _copy_stream(
+                    source,
+                    output,
+                    max_bytes=_selected_member_limit(kind),
+                    label=name,
+                )
+            files[target_name] = target
+        return _attach_members(_prepared_result(path, files), members)
     except ArchiveParseError:
         raise
     except Exception as exc:
@@ -832,162 +654,34 @@ def _validate_target_size(name: str, size: int | None, maximum: int) -> None:
         raise ArchiveParseError(f"{PurePosixPath(_normalized_member_name(name)).name} 大小超出限制")
 
 
-def _read_zip(path: Path) -> tuple[bytes, bytes, str, float, tuple[PublicArchiveMember, ...]]:
-    from zipfile import BadZipFile
-
+def _read_archive(path: Path) -> tuple[bytes, bytes, str, float, tuple[PublicArchiveMember, ...]]:
+    suffix = path.suffix.lower()
     try:
-        with ZipFile(path, "r") as archive:
-            infos = [info for info in archive.infolist() if not info.is_dir()]
-            if any(info.flag_bits & 0x1 for info in infos):
-                raise ArchiveParseError("不支持加密压缩包")
-            if any(stat.S_ISLNK(info.external_attr >> 16) for info in infos):
-                raise ArchiveParseError("archive cannot contain symbolic links")
-            _validate_archive_sizes([
-                (getattr(info, "orig_filename", info.filename), info.file_size, info.compress_size)
-                for info in infos
-            ])
-            by_name = {
-                _validate_member_name(getattr(info, "orig_filename", info.filename)): info
-                for info in infos
-            }
-            maidata_name, track_name, cover_name = _select_members(list(by_name))
-            _validate_target_size(maidata_name, by_name[maidata_name].file_size, MAX_MAIDATA_BYTES)
-            _validate_target_size(cover_name, by_name[cover_name].file_size, MAX_COVER_BYTES)
-            maidata = archive.read(by_name[maidata_name])
-            cover = archive.read(by_name[cover_name])
-            public_files = [
-                PublicArchiveMember(
-                    "maidata.txt",
-                    getattr(by_name[maidata_name], "orig_filename", by_name[maidata_name].filename),
-                ),
-                PublicArchiveMember(
-                    _public_file_name("track", track_name),
-                    getattr(by_name[track_name], "orig_filename", by_name[track_name].filename),
-                ),
-                PublicArchiveMember(
-                    _public_file_name("bg", cover_name),
-                    getattr(by_name[cover_name], "orig_filename", by_name[cover_name].filename),
-                ),
-            ]
-            video_name = _select_video_member(list(by_name))
-            if video_name:
-                public_files.append(
-                    PublicArchiveMember(
-                        PurePosixPath(video_name).name.lower(),
-                        getattr(by_name[video_name], "orig_filename", by_name[video_name].filename),
-                    )
-                )
-            with TemporaryDirectory(prefix="zppz-audio-") as temporary_dir:
-                audio_path = Path(temporary_dir) / Path(track_name).name
-                with archive.open(by_name[track_name], "r") as source, audio_path.open("wb") as destination:
-                    _copy_stream(source, destination)
-                duration = _audio_duration(audio_path, track_name)
-    except ArchiveParseError:
-        raise
-    except BadZipFile as exc:
-        raise ArchiveParseError("ZIP 压缩包已损坏") from exc
-    except Exception as exc:
-        raise ArchiveParseError(f"ZIP 压缩包解析失败: {exc}") from exc
-    return maidata, cover, Path(cover_name).suffix.lower(), duration, tuple(public_files)
-
-
-def _read_7z(path: Path) -> tuple[bytes, bytes, str, float, tuple[PublicArchiveMember, ...]]:
-    if py7zr is None:
-        raise ArchiveParseError("服务器未安装 py7zr，无法解析 7z 文件")
-    try:
-        with py7zr.SevenZipFile(path, mode="r") as archive:
-            if archive.needs_password():
-                raise ArchiveParseError("不支持加密压缩包")
-            infos = [info for info in archive.list() if not getattr(info, "is_directory", False)]
-            if any(getattr(info, "is_symlink", False) for info in infos):
-                raise ArchiveParseError("archive cannot contain symbolic links")
-            _validate_archive_sizes([
-                (
-                    str(info.filename),
-                    int(getattr(info, "uncompressed", 0) or 0),
-                    int(
-                        getattr(info, "compressed", 0)
-                        or getattr(info, "uncompressed", 0)
-                        or 1
-                    ),
-                )
-                for info in infos
-            ])
-            total_uncompressed = sum(int(getattr(info, "uncompressed", 0) or 0) for info in infos)
-            if total_uncompressed and total_uncompressed / max(path.stat().st_size, 1) > MAX_COMPRESSION_RATIO:
-                raise ArchiveParseError("7z 压缩包总压缩倍率过高")
-            by_name = {_validate_member_name(str(info.filename)): info for info in infos}
-            maidata_name, track_name, cover_name = _select_members(list(by_name))
-            _validate_target_size(maidata_name, getattr(by_name[maidata_name], "uncompressed", None), MAX_MAIDATA_BYTES)
-            _validate_target_size(cover_name, getattr(by_name[cover_name], "uncompressed", None), MAX_COVER_BYTES)
-            video_name = _select_video_member(list(by_name))
-            selected_names = [maidata_name, track_name, cover_name] + ([video_name] if video_name else [])
-            targets = [str(by_name[name].filename) for name in selected_names]
-            with TemporaryDirectory(prefix="zppz-7z-") as temporary_dir:
-                root = Path(temporary_dir)
-                archive.extract(path=root, targets=targets)
-                extracted = {
-                    name: root / Path(*PurePosixPath(_normalized_member_name(str(by_name[name].filename))).parts)
-                    for name in selected_names
-                }
-                if not extracted[maidata_name].is_file():
-                    raise ArchiveParseError("7z 压缩包无法读取 maidata.txt")
-                maidata = extracted[maidata_name].read_bytes()
-                cover = extracted[cover_name].read_bytes()
-                duration = _audio_duration(extracted[track_name], track_name)
-            if not maidata:
-                raise ArchiveParseError("7z 压缩包无法读取 maidata.txt")
+        listed = _list_safe_archive_members(path)
+        by_name = {member.name: member for member in listed}
+        maidata_name, track_name, cover_name = _select_members(list(by_name))
+        _validate_target_size(maidata_name, by_name[maidata_name].uncompressed, MAX_MAIDATA_BYTES)
+        _validate_target_size(cover_name, by_name[cover_name].uncompressed, MAX_COVER_BYTES)
+        video_name = _select_video_member(list(by_name))
+        with TemporaryDirectory(prefix="zppz-parse-") as temporary_dir:
+            extracted = _extract_safe_archive_members(path, Path(temporary_dir))
+            maidata = extracted[maidata_name].read_bytes()
+            cover = extracted[cover_name].read_bytes()
+            duration = _audio_duration(extracted[track_name], track_name)
+        if not maidata:
+            raise ArchiveParseError(f"{suffix.removeprefix('.').upper()} 压缩包无法读取 maidata.txt")
     except ArchiveParseError:
         raise
     except Exception as exc:
-        raise ArchiveParseError(f"7z 压缩包解析失败: {exc}") from exc
+        raise _sevenzip_error(exc, suffix) from exc
     public_files = [
-        PublicArchiveMember("maidata.txt", str(by_name[maidata_name].filename)),
-        PublicArchiveMember(_public_file_name("track", track_name), str(by_name[track_name].filename)),
-        PublicArchiveMember(_public_file_name("bg", cover_name), str(by_name[cover_name].filename)),
+        PublicArchiveMember("maidata.txt", by_name[maidata_name].listed_name),
+        PublicArchiveMember(_public_file_name("track", track_name), by_name[track_name].listed_name),
+        PublicArchiveMember(_public_file_name("bg", cover_name), by_name[cover_name].listed_name),
     ]
     if video_name:
         public_files.append(
-            PublicArchiveMember(PurePosixPath(video_name).name.lower(), str(by_name[video_name].filename))
-        )
-    return maidata, cover, Path(cover_name).suffix.lower(), duration, tuple(public_files)
-
-
-def _read_rar(path: Path) -> tuple[bytes, bytes, str, float, tuple[PublicArchiveMember, ...]]:
-    if rarfile is None:
-        raise ArchiveParseError("服务器未安装 rarfile，无法解析 RAR 文件")
-    try:
-        with rarfile.RarFile(path, mode="r") as archive:
-            infos = [info for info in archive.infolist() if not info.isdir()]
-            if archive.needs_password():
-                raise ArchiveParseError("不支持加密压缩包")
-            if any(getattr(info, "is_symlink", lambda: False)() for info in infos):
-                raise ArchiveParseError("archive cannot contain symbolic links")
-            _validate_archive_sizes([(info.filename, info.file_size, info.compress_size) for info in infos])
-            by_name = {_validate_member_name(info.filename): info for info in infos}
-            maidata_name, track_name, cover_name = _select_members(list(by_name))
-            _validate_target_size(maidata_name, by_name[maidata_name].file_size, MAX_MAIDATA_BYTES)
-            _validate_target_size(cover_name, by_name[cover_name].file_size, MAX_COVER_BYTES)
-            maidata = archive.read(by_name[maidata_name])
-            cover = archive.read(by_name[cover_name])
-            video_name = _select_video_member(list(by_name))
-            with TemporaryDirectory(prefix="zppz-audio-") as temporary_dir:
-                audio_path = Path(temporary_dir) / Path(track_name).name
-                with archive.open(by_name[track_name], "r") as source, audio_path.open("wb") as destination:
-                    _copy_stream(source, destination)
-                duration = _audio_duration(audio_path, track_name)
-    except ArchiveParseError:
-        raise
-    except Exception as exc:
-        raise ArchiveParseError(f"RAR 压缩包解析失败: {exc}") from exc
-    public_files = [
-        PublicArchiveMember("maidata.txt", by_name[maidata_name].filename),
-        PublicArchiveMember(_public_file_name("track", track_name), by_name[track_name].filename),
-        PublicArchiveMember(_public_file_name("bg", cover_name), by_name[cover_name].filename),
-    ]
-    if video_name:
-        public_files.append(
-            PublicArchiveMember(PurePosixPath(video_name).name.lower(), by_name[video_name].filename)
+            PublicArchiveMember(PurePosixPath(video_name).name.lower(), by_name[video_name].listed_name)
         )
     return maidata, cover, Path(cover_name).suffix.lower(), duration, tuple(public_files)
 
@@ -999,25 +693,9 @@ def _is_readme_member(name: str) -> bool:
 
 def archive_has_readme(path: Path) -> bool:
     suffix = path.suffix.lower()
-    if suffix == ".zip":
-        with ZipFile(path, "r") as archive:
-            names = [
-                getattr(info, "orig_filename", info.filename)
-                for info in archive.infolist()
-                if not info.is_dir()
-            ]
-    elif suffix == ".7z":
-        if py7zr is None:
-            raise ArchiveParseError("服务器未安装 py7zr，无法解析 7z 文件")
-        with py7zr.SevenZipFile(path, mode="r") as archive:
-            names = [str(info.filename) for info in archive.list() if not getattr(info, "is_directory", False)]
-    elif suffix == ".rar":
-        if rarfile is None:
-            raise ArchiveParseError("服务器未安装 rarfile，无法解析 RAR 文件")
-        with rarfile.RarFile(path, mode="r") as archive:
-            names = [info.filename for info in archive.infolist() if not info.isdir()]
-    else:
+    if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
         return False
+    names = [member.listed_name for member in _list_safe_archive_members(path)]
     return any(_is_readme_member(name) for name in names)
 
 
@@ -1025,12 +703,7 @@ def parse_archive(path: Path) -> ParsedArchive:
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED_ARCHIVE_SUFFIXES:
         raise ArchiveParseError("仅支持 zip、7z、rar 压缩包")
-    if suffix == ".zip":
-        maidata_raw, cover_bytes, cover_suffix, duration, public_files = _read_zip(path)
-    elif suffix == ".7z":
-        maidata_raw, cover_bytes, cover_suffix, duration, public_files = _read_7z(path)
-    else:
-        maidata_raw, cover_bytes, cover_suffix, duration, public_files = _read_rar(path)
+    maidata_raw, cover_bytes, cover_suffix, duration, public_files = _read_archive(path)
 
     if len(maidata_raw) > MAX_MAIDATA_BYTES:
         raise ArchiveParseError("maidata.txt 大小超出限制")

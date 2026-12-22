@@ -56,6 +56,28 @@ if [[ "$app_dir" != /* || "$app_dir" == "/" ]]; then
   exit 1
 fi
 
+ensure_sevenzip() {
+  if command -v 7z >/dev/null 2>&1 && 7z i 2>/dev/null | grep -qi rar; then
+    return 0
+  fi
+  if sudo -n apt-get update && {
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y 7zip 7zip-rar \
+      || sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y p7zip-full p7zip-rar
+  }; then
+    :
+  fi
+  if ! command -v 7z >/dev/null 2>&1; then
+    echo "7z is required to extract zip, 7z, and rar chart archives. Install the 7zip package." >&2
+    exit 1
+  fi
+  if ! 7z i 2>/dev/null | grep -qi rar; then
+    echo "7z is installed but cannot extract rar archives. Install the 7zip-rar or p7zip-rar package." >&2
+    exit 1
+  fi
+}
+
+ensure_sevenzip
+
 rollback_enabled=0
 rollback_in_progress=0
 

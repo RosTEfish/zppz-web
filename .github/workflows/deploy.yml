@@ -48,6 +48,14 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
 
+      - name: Install 7-Zip
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y 7zip 7zip-rar || \
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y p7zip-full p7zip-rar
+          command -v 7z
+          7z i | grep -qi rar
+
       - name: Install backend dependencies for schema generation
         working-directory: backend
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt

@@ -31,7 +31,7 @@
   - `python -m pytest -q --cov=app --cov-report=term-missing:skip-covered`
 - The line-coverage floor is `fail_under` in `backend/pyproject.toml`. Ruff selects `F`, `E`, `I`, `B`, `UP`, and `S`, with `E501` and `S101` ignored. mypy is not in CI yet.
 - Permission bootstrap/sync logic is in `backend/app/db/bootstrap.py`.
-- Chart archive sandbox: `tools/zppz-chart-validate` (Rust). Build with `bash scripts/build_chart_validate.sh`. When `backend/bin/zppz-chart-validate` exists, upload validation uses that killable subprocess for `.zip`/`.7z`; `.rar` stays on the Python path.
+- Chart archive extraction: zip, 7z, and rar uploads are listed and extracted with the external `7z` program. The process is killable and still rejects path traversal, symbolic links, encrypted archives, oversized members, and excessive compression ratios before extracted files are accepted. If `7z` is missing, extraction fails with a clear error and does not fall back to Python zip/7z/rar libraries. `tools/zppz-chart-validate` remains in the tree as the previous zip/7z sandbox, but upload validation no longer uses it because that helper extracts with Rust zip/7z crates rather than `7z`, and it never handled rar.
 
 ## Deployment Notes
 
