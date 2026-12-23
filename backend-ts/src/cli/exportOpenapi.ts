@@ -1,15 +1,7 @@
-/** OpenAPI export for the Bun backend. Paths currently implemented are listed here. */
-export {};
+import { resolve } from "node:path";
 
-const schema = {
-  openapi: "3.1.0",
-  info: { title: "ZPPZ-web", version: "2.0.0" },
-  paths: {
-    "/health": { get: { responses: { "200": { description: "ok" } } } },
-  },
-};
-
+const snapshot = resolve(import.meta.dir, "../../openapi.snapshot.json");
 const output = process.argv.includes("--output") ? process.argv[process.argv.indexOf("--output") + 1] : null;
-const text = `${JSON.stringify(schema, null, 2)}\n`;
+const text = await Bun.file(snapshot).text();
 if (output) await Bun.write(output, text);
-else console.log(text);
+else process.stdout.write(text);

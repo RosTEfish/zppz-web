@@ -7,6 +7,8 @@ import { hashPassword } from "../core/password.ts";
 import { ensureRoles, setUserRoles } from "../core/session.ts";
 import { utcNowSqlite } from "../core/time.ts";
 import { migrate } from "./migrate.ts";
+import { createBanImport } from "../modules/banlist/service.ts";
+import { syncBundledAssets } from "../modules/assets/sync.ts";
 
 export async function seedDefaults(db: Database): Promise<void> {
   const settings = getSettings();
@@ -112,6 +114,20 @@ export async function prepareDatabase(db: Database): Promise<void> {
   migrate(db);
   await seedDefaults(db);
   seedPublicationBaseline(db);
+  const banlist = bundledBanlistPath();
+  if (banlist) {
+    const digest = fileSha256(banlist);
+    const existing = db.query("SELECT id FROM ban_imports WHERE file_sha256 = ? AND status = 'published'").get(digest);
+    if (!existing) {
+      try {
+        const admin = db.query("SELECT id FROM users WHERE user_code = ?").get(getSettings().adminSeedCode) as { id: number } | null;
+        await createBanImport(db, banlist.split("/").at(-1) ?? "banlist.xlsx", readFileSync(banlist), admin?.id ?? null, true);
+      } catch (error) {
+        console.warn("banlist seed skipped:", error instanceof Error ? error.message : error);
+      }
+    }
+  }
+  await syncBundledAssets();
 }
 
 export function bundledBanlistPath(): string | null {

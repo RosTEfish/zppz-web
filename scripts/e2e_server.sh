@@ -19,7 +19,7 @@ if [[ ! "$PORT" =~ ^[0-9]+$ ]]; then
 fi
 
 if [[ ! -f "$ROOT/frontend/dist/index.html" ]]; then
-  echo "frontend/dist/index.html is missing. From frontend/: npm run build" >&2
+  echo "frontend/dist/index.html is missing. From frontend/: bun run build" >&2
   exit 1
 fi
 

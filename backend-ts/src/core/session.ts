@@ -18,7 +18,7 @@ export function loadUserWithRoles(db: Database, userId: number): UserRow | null 
   if (!user) return null;
   const roles = db
     .query(
-      "SELECT roles.id, roles.name, roles.label FROM roles JOIN user_roles ON user_roles.role_id = roles.id WHERE user_roles.user_id = ?",
+      "SELECT roles.id, roles.name, roles.label FROM roles JOIN user_roles ON user_roles.role_id = roles.id WHERE user_roles.user_id = ? ORDER BY user_roles.rowid",
     )
     .all(userId) as RoleRow[];
   return { ...user, roles };

@@ -2,9 +2,7 @@ services:
   api:
     build:
       context: .
-      dockerfile: backend/Dockerfile
-      args:
-        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+      dockerfile: backend-ts/Dockerfile
     environment:
       DATABASE_URL: sqlite:////data/zppz_v2.db
       DATA_DIR: /data
@@ -16,12 +14,13 @@ services:
       CORS_ORIGINS: http://localhost,http://127.0.0.1,http://localhost:3000,http://127.0.0.1:3000
       SECURE_COOKIES: "false"
       TRUSTED_PROXIES: "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-      WEB_CONCURRENCY: "1"
       OBJECT_STORAGE_BACKEND: local
+      HOST: 0.0.0.0
+      PORT: "8000"
     volumes:
       - zppz-data:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      test: ["CMD", "bun", "-e", "await fetch('http://127.0.0.1:8000/health').then((r) => { if (!r.ok) process.exit(1) })"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -29,10 +28,8 @@ services:
   worker:
     build:
       context: .
-      dockerfile: backend/Dockerfile
-      args:
-        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-    command: ["python", "-m", "app.worker"]
+      dockerfile: backend-ts/Dockerfile
+    command: ["bun", "src/workers/submissionWorker.ts"]
     environment:
       DATABASE_URL: sqlite:////data/zppz_v2.db
       DATA_DIR: /data
@@ -53,10 +50,8 @@ services:
   webhook-worker:
     build:
       context: .
-      dockerfile: backend/Dockerfile
-      args:
-        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
-    command: ["python", "-m", "app.webhook_worker"]
+      dockerfile: backend-ts/Dockerfile
+    command: ["bun", "src/workers/webhookWorker.ts"]
     environment:
       DATABASE_URL: sqlite:////data/zppz_v2.db
       DATA_DIR: /data
@@ -75,8 +70,6 @@ services:
     build:
       context: .
       dockerfile: frontend/Dockerfile
-      args:
-        NPM_CONFIG_REGISTRY: ${NPM_CONFIG_REGISTRY:-https://registry.npmjs.org}
     ports:
       - "8080:80"
     depends_on:

@@ -15,10 +15,10 @@
 - Font declarations live in `frontend/src/fonts.css` and are injected asynchronously from `main.tsx`; never import `@fontsource/*` stylesheets directly elsewhere.
 - API client: `frontend/src/api/v1.ts`.
 - Local commands:
-  - `cd frontend && npm run lint`
-  - `cd frontend && npm test`
-  - `cd frontend && npm run build`
-  - `cd frontend && npm run dev`
+  - `cd frontend && bun run lint`
+  - `cd frontend && bun run test`
+  - `cd frontend && bun run build`
+  - `cd frontend && bun run dev`
 
 ## Backend
 
@@ -35,7 +35,7 @@
 
 ## Deployment Notes
 
-- Production deployment is fully automated through GitHub Actions. A push to `main` runs `.github/workflows/deploy.yml`, which verifies the project and invokes `scripts/deploy_remote.sh`; do not design required release steps that depend on the user manually logging in over SSH. Pull requests run that same verify job and do not deploy. The deploy job reuses the frontend `dist` and `zppz-chart-validate` binary uploaded by verify. Verify runs `npm run precompress` after the frontend build so `frontend/dist` ships `.gz` (gzip level 9) and `.br` (Brotli quality 11) siblings. Host nginx is ops-managed: `infra/nginx/precompressed.conf.sample` is the `gzip_static` / `brotli_static` snippet; do not enable `brotli_static` in `infra/nginx/default.conf` (the Docker image has no ngx_brotli). No zstd.
+- Production deployment is fully automated through GitHub Actions. A push to `main` runs `.github/workflows/deploy.yml`, which verifies the project and invokes `scripts/deploy_remote.sh`; do not design required release steps that depend on the user manually logging in over SSH. Pull requests run that same verify job and do not deploy. The deploy job reuses the frontend `dist` and `zppz-chart-validate` binary uploaded by verify. Verify runs `bun run precompress` after the frontend build so `frontend/dist` ships `.gz` (gzip level 9) and `.br` (Brotli quality 11) siblings. Host nginx is ops-managed: `infra/nginx/precompressed.conf.sample` is the `gzip_static` / `brotli_static` snippet; do not enable `brotli_static` in `infra/nginx/default.conf` (the Docker image has no ngx_brotli). No zstd.
 - Any change involving Alembic migrations, database preparation, dependencies, bundled assets, environment variables, systemd, Nginx, or startup order must also be checked against the CI/CD workflow and remote deployment script. Update those files when the new release cannot deploy safely with the existing automation.
 - Database migrations and other one-time preparation must run through `python -m app.prepare` before the new service is restarted. Application startup only checks that the schema is current; it must not be relied on to perform migrations in each worker.
 - Keep deployment preparation non-interactive and idempotent. GitHub Actions should validate the full Alembic chain on a fresh temporary database and execute `python -m app.prepare` twice so repeated automatic deployments remain safe.
@@ -67,8 +67,8 @@
 - Frontend comment creation can prepend the returned comment locally instead of refetching the whole comment list.
 - Vite `manualChunks` groups react, @mui/material+@emotion, and router/SWR into stable vendor chunks; keep `@mui/x-*` out of `vendor-mui` so DataGrid and date-pickers stay lazy-loaded.
 - The render-blocking stylesheet stays minimal; font declarations ship as a separate non-blocking stylesheet (`fonts.css?url` injected in `main.tsx`).
-- Entry/chunk budgets are enforced by `npm run check:bundle` (500 KiB raw / 160 KiB gzip per chunk); run a build after adding eager dependencies.
-- Chinese body text uses the system sans stack in `fontSans`. `fonts.css` may load Outfit 400/600/700 and generated Noto Serif SC 700 files only: a common-character subset plus unicode-range slices of the same chinese-simplified face. `npm run build` regenerates those files via `generate:fonts`. Do not reintroduce downloaded Noto Sans SC weights or the unsplit `chinese-simplified-700.css` file. The bundle check rejects emitted Noto Sans font files, a missing common subset, and oversized slices.
+- Entry/chunk budgets are enforced by `bun run check:bundle` (500 KiB raw / 160 KiB gzip per chunk); run a build after adding eager dependencies.
+- Chinese body text uses the system sans stack in `fontSans`. `fonts.css` may load Outfit 400/600/700 and generated Noto Serif SC 700 files only: a common-character subset plus unicode-range slices of the same chinese-simplified face. `bun run build` regenerates those files via `generate:fonts`. Do not reintroduce downloaded Noto Sans SC weights or the unsplit `chinese-simplified-700.css` file. The bundle check rejects emitted Noto Sans font files, a missing common subset, and oversized slices.
 
 ## Git Notes
 

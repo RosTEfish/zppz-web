@@ -11,10 +11,24 @@ export class ApiError extends Error {
   }
 }
 
-export function validationError(messages: string[]): ApiError {
+export type ValidationIssue = {
+  type: string;
+  loc: Array<string | number>;
+  msg: string;
+  input: unknown;
+};
+
+export function missingField(key: string, input: unknown): ValidationIssue {
+  return { type: "missing", loc: ["body", key], msg: "Field required", input };
+}
+
+export function validationError(messages: string[] | ValidationIssue[]): ApiError {
+  if (messages.length && typeof messages[0] !== "string") {
+    return new ApiError(422, messages);
+  }
   return new ApiError(
     422,
-    messages.map((msg) => ({
+    (messages as string[]).map((msg) => ({
       type: "value_error",
       loc: ["body"],
       msg,

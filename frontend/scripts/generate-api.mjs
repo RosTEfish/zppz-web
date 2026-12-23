@@ -7,27 +7,21 @@ import openapiTS, { astToString, COMMENT_HEADER } from "openapi-typescript";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const frontendDir = resolve(scriptDir, "..");
-const backendDir = resolve(frontendDir, "../backend");
+const backendDir = resolve(frontendDir, "../backend-ts");
 const outputPath = resolve(frontendDir, "src/api/generated.ts");
 const checkOnly = process.argv.includes("--check");
 const temporaryDir = await mkdtemp(resolve(tmpdir(), "zppz-openapi-"));
 const schemaPath = resolve(temporaryDir, "openapi.json");
 
 function exportSchema() {
-  const candidates = process.env.PYTHON
-    ? [[process.env.PYTHON, []]]
-    : process.platform === "win32"
-      ? [["python", []], ["py", ["-3"]]]
-      : [["python3", []], ["python", []]];
-  for (const [command, prefix] of candidates) {
-    const result = spawnSync(command, [...prefix, "-m", "app.export_openapi", "--output", schemaPath], {
-      cwd: backendDir,
-      env: { ...process.env, DATA_DIR: resolve(temporaryDir, "data") },
-      encoding: "utf8",
-    });
-    if (!result.error && result.status === 0) return;
-  }
-  throw new Error("Unable to export OpenAPI schema. Ensure Python and backend dependencies are installed.");
+  const bun = process.env.BUN || "bun";
+  const result = spawnSync(bun, ["src/cli/exportOpenapi.ts", "--output", schemaPath], {
+    cwd: backendDir,
+    env: { ...process.env, DATA_DIR: resolve(temporaryDir, "data") },
+    encoding: "utf8",
+  });
+  if (!result.error && result.status === 0) return;
+  throw new Error("Unable to export OpenAPI schema. Ensure Bun and backend-ts dependencies are installed.");
 }
 
 try {
@@ -37,7 +31,7 @@ try {
   if (checkOnly) {
     const current = await readFile(outputPath, "utf8").catch(() => "");
     if (current !== generated) {
-      throw new Error("Generated OpenAPI types are stale. Run npm run generate:api and commit the result.");
+      throw new Error("Generated OpenAPI types are stale. Run bun run generate:api and commit the result.");
     }
     console.log("Generated OpenAPI types are current.");
   } else {

@@ -2,7 +2,7 @@ import { Elysia } from "elysia";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { getSettings, repoRoot, validatePreview, validateWebhooks } from "../core/config.ts";
-import { ApiError, errorBody, validationError } from "../core/errors.ts";
+import { ApiError, errorBody, missingField, validationError } from "../core/errors.ts";
 import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
 import { hashPassword, verifyAndUpdatePassword, verifyPassword } from "../core/password.ts";
 import {
@@ -17,7 +17,7 @@ import {
   revokeRequestSession,
   setUserRoles,
 } from "../core/session.ts";
-import { formatAwareJson, formatNaiveJson, utcNowSqlite } from "../core/time.ts";
+import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import {
   hasAdminAccess,
   hasRole,
@@ -40,8 +40,11 @@ import {
   recordRegistration,
   registrationRetryAfter,
 } from "../modules/auth/rateLimit.ts";
-import { can, getPhaseStatus, loadCurrentEvent, PHASES, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
+import { can, getPhaseStatus, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
 import { recordDomainEvent } from "../modules/realtime/outbox.ts";
+import { handleRemaining } from "./remaining.ts";
+import { phaseSchedule } from "./helpers.ts";
+import { gzipSync } from "node:zlib";
 
 const FRONTEND_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=300";
 const TEXT_RESOURCE_CACHE_CONTROL = "public, max-age=300";
@@ -88,9 +91,10 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
 
 function requireString(body: Record<string, unknown>, key: string, min = 0, max = 10_000): string {
   const value = body[key];
-  if (typeof value !== "string") throw validationError([`${key} must be a string`]);
-  if (value.length < min) throw validationError([`${key} is too short`]);
-  if (value.length > max) throw validationError([`${key} is too long`]);
+  if (value === undefined) throw validationError([missingField(key, body)]);
+  if (typeof value !== "string") throw validationError([`${key}: Input should be a valid string`]);
+  if (value.length < min) throw validationError([`${key}: String should have at least ${min} character${min === 1 ? "" : "s"}`]);
+  if (value.length > max) throw validationError([`${key}: String should have at most ${max} character${max === 1 ? "" : "s"}`]);
   return value;
 }
 
@@ -127,44 +131,6 @@ function currentEventId(db: ReturnType<typeof getDb>): number {
     ).run(event.id, now, now);
   }
   return event.id;
-}
-
-function phaseSchedule(db: ReturnType<typeof getDb>) {
-  const eventId = currentEventId(db);
-  const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(eventId) as Record<string, unknown>;
-  const phases = db.query("SELECT * FROM event_phases WHERE event_id = ?").all(eventId) as Array<Record<string, unknown>>;
-  const snapshots = db
-    .query("SELECT * FROM event_phase_snapshots WHERE event_id = ? ORDER BY starts_at ASC, id ASC")
-    .all(eventId) as Array<Record<string, unknown>>;
-  const status = getPhaseStatus(db);
-  return {
-    event_id: eventId,
-    phase_mode: settings.phase_mode,
-    manual_phase: settings.manual_phase,
-    timezone: "Asia/Shanghai",
-    server_time: formatAwareJson(utcNowSqlite()),
-    phases: phases
-      .filter((row) => PHASES.includes(row.phase as (typeof PHASES)[number]))
-      .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)))
-      .map((row) => ({
-        id: row.id,
-        phase: row.phase,
-        starts_at: formatAwareJson(String(row.starts_at)),
-        ends_at: formatAwareJson(String(row.ends_at)),
-      })),
-    phase_snapshots: snapshots.map((row) => ({
-      id: row.id,
-      original_phase: row.original_phase,
-      starts_at: formatAwareJson(String(row.starts_at)),
-      ends_at: formatAwareJson(String(row.ends_at)),
-      source_id: row.source_id,
-      migration_revision: row.migration_revision,
-      created_at: row.created_at ? formatAwareJson(String(row.created_at)) : null,
-    })),
-    active_phase: status.active_phase,
-    capabilities: status.capabilities,
-    next_transition_at: status.next_transition_at ? formatAwareJson(status.next_transition_at) : null,
-  };
 }
 
 function listBackgrounds() {
@@ -215,6 +181,29 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       set.status = 500;
       return errorBody("Internal Server Error");
     })
+    .onAfterHandle(async ({ request, response, set }) => {
+      if (!response) return;
+      const accept = request.headers.get("accept-encoding") ?? "";
+      if (!accept.includes("gzip")) return;
+      if (set.headers["content-encoding"] || (response instanceof Response && response.headers.get("content-encoding"))) return;
+      const type = String(set.headers["content-type"] ?? (response instanceof Response ? response.headers.get("content-type") : "application/json") ?? "");
+      if (type.includes("text/event-stream") || type.includes("zip") || type.includes("image/") || type.includes("audio/") || type.includes("video/")) return;
+      let body: string | null = null;
+      const headers = new Headers(response instanceof Response ? response.headers : undefined);
+      if (typeof response === "string") body = response;
+      else if (response instanceof Response) body = await response.clone().text();
+      else body = JSON.stringify(response);
+      if (body == null || Buffer.byteLength(body) < 512) return;
+      const gz = gzipSync(body, { level: 5 });
+      for (const [key, value] of Object.entries(set.headers)) {
+        if (value != null) headers.set(key, String(value));
+      }
+      headers.set("content-encoding", "gzip");
+      headers.set("content-type", type || "application/json");
+      const vary = headers.get("vary");
+      headers.set("vary", vary && !vary.includes("Accept-Encoding") ? `${vary}, Accept-Encoding` : vary || "Accept-Encoding");
+      return new Response(gz, { status: response instanceof Response ? response.status : Number(set.status ?? 200), headers });
+    })
     .onRequest(({ request, set }) => {
       const host = (request.headers.get("host") ?? "").split(":")[0]?.toLowerCase();
       if (host === "przppz.club") {
@@ -241,6 +230,8 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         recordRegistration(ip);
       }
       const body = await readJson(request);
+      const missing = ["user_code", "qq_id", "password"].filter((key) => body[key] === undefined).map((key) => missingField(key, body));
+      if (missing.length) throw validationError(missing);
       const userCode = requireString(body, "user_code", 2, 64).trim();
       const qqId = requireString(body, "qq_id", 1, 32).trim();
       const password = requireString(body, "password", 6, 128);
@@ -495,7 +486,41 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       }
       return fileResponse(file, headers);
     })
-    .get("/*", ({ path, set }) => {
+    .all("/api/v1/*", async ({ request, set }) => {
+      try {
+        const handled = await handleRemaining(request);
+        if (handled) return handled;
+      } catch (error) {
+        if (error instanceof ApiError) {
+          set.status = error.status;
+          if (error.headers) {
+            for (const [key, value] of Object.entries(error.headers)) set.headers[key] = value;
+          }
+          return errorBody(error.detail);
+        }
+        throw error;
+      }
+      set.status = 404;
+      return errorBody("Not found");
+    })
+    .get("/*", async ({ path, request, set }) => {
+      if (path.startsWith("/api/v1/")) {
+        try {
+          const handled = await handleRemaining(request);
+          if (handled) return handled;
+        } catch (error) {
+          if (error instanceof ApiError) {
+            set.status = error.status;
+            if (error.headers) {
+              for (const [key, value] of Object.entries(error.headers)) set.headers[key] = value;
+            }
+            return errorBody(error.detail);
+          }
+          throw error;
+        }
+        set.status = 404;
+        return errorBody("Not found");
+      }
       if (path.startsWith("/api/")) {
         set.status = 404;
         return errorBody("Not found");

@@ -11,3 +11,6 @@ DATA_DIR=./data DATABASE_URL=sqlite:///./data/zppz_v2.db ADMIN_SEED_PASSWORD=cha
 bun run start
 bun test
 ```
+
+Local Compose builds this tree for the API and workers. Production deploy still
+runs `python -m app.prepare` and uvicorn.

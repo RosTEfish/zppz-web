@@ -14,11 +14,11 @@
 
 ```powershell
 cd frontend
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
-前端 UI 改动遵循 `frontend/DESIGN.md` 设计契约（配色、字体、组件与构建约定）；字体声明表 `frontend/src/fonts.css` 由入口异步加载，勿在别处直接 import @fontsource 样式。标题用的 Noto Serif SC 700 由 `npm run generate:fonts` 在开发/构建前生成常用子集和 unicode-range 切片。
+前端 UI 改动遵循 `frontend/DESIGN.md` 设计契约（配色、字体、组件与构建约定）；字体声明表 `frontend/src/fonts.css` 由入口异步加载，勿在别处直接 import @fontsource 样式。标题用的 Noto Serif SC 700 由 `bun run generate:fonts` 在开发/构建前生成常用子集和 unicode-range 切片。
 
 ## 本地后端
 
@@ -43,18 +43,18 @@ uvicorn app.main:app --reload --port 8000
 cd backend && pip install -r requirements-dev.txt && python -m ruff check app tests alembic && python -m pytest -q --cov=app --cov-report=term-missing:skip-covered
 
 # 前端（单测 + 预览播放器桥接测试）
-cd frontend && npm install && npm test
+cd frontend && bun install && bun test
 
 # 前端静态检查与构建
-cd frontend && npm run lint && npm run build
+cd frontend && bun run lint && bun run build
 
-# 浏览器冒烟（Playwright）。先构建前端，再安装浏览器。`npm run test:e2e` 等同 `npx playwright test`。
-cd frontend && npm install && npm run build && npx playwright install chromium && npm run test:e2e
+# 浏览器冒烟（Playwright）。先构建前端，再安装浏览器。`bun run test:e2e` 等同 `bunx playwright test`。
+cd frontend && bun install && bun run build && bunx playwright install chromium && bun run test:e2e
 ```
 
 浏览器冒烟只打开首页、登录页，并用 `python -m app.prepare` 种下的管理员进入账号页。API 金路径仍在 `backend/tests/test_golden_paths.py`。MiaView 预览播放器不在这套测试里。
 
-`npm run test:e2e` 会运行 `scripts/e2e_server.sh`：在仓库根目录 `.e2e/` 里建临时 SQLite，执行 `prepare`，再由 FastAPI 托管已经构建的 `frontend/dist`，默认地址是 `http://127.0.0.1:8765`。不需要生产密钥或 R2。解释器优先用 `backend/.venv`，否则用 `python` 或 `python3`。Linux CI 用 `npx playwright install --with-deps chromium` 安装系统依赖。
+`bun run test:e2e` 会运行 `scripts/e2e_server.sh`：在仓库根目录 `.e2e/` 里建临时 SQLite，执行 `prepare`，再由 FastAPI 托管已经构建的 `frontend/dist`，默认地址是 `http://127.0.0.1:8765`。不需要生产密钥或 R2。解释器优先用 `backend/.venv`，否则用 `python` 或 `python3`。Linux CI 用 `bunx playwright install --with-deps chromium` 安装系统依赖。生产冒烟仍走 Python API，因为这次改动不切换上线运行时。
 
 CI 每次新建数据库。本地如果 `http://127.0.0.1:8765/health` 已经可访问，Playwright 会复用该进程，不会重新执行 `prepare`。管理员默认是 `admin` / `e2e-admin-password`（只存在于冒烟库），可以用 `E2E_ADMIN_CODE`、`E2E_ADMIN_PASSWORD`、`E2E_PORT` 覆盖。
 
@@ -66,7 +66,7 @@ docker compose up --build
 
 默认前端入口：`http://localhost:8080`
 
-Compose 使用与生产相同的 SQLite 文件（`/data/zppz_v2.db`），API、投稿 worker 和 webhook worker 共用 `zppz-data` 卷。API 与 worker 镜像以用户 `app`（uid/gid `1000`）运行。新建的 `zppz-data` 卷会继承镜像内 `/data` 的属主，因此都可以写入。若这个卷是以前以 root 运行的容器创建的，需要在更新镜像后一次性修正权限：
+Compose 使用与生产相同的 SQLite 文件（`/data/zppz_v2.db`），API、投稿 worker 和 webhook worker 由 Bun 镜像启动，并共用 `zppz-data` 卷。生产 systemd 仍启动 Python。API 与 worker 镜像以用户 `app`（uid/gid `1000`）运行。新建的 `zppz-data` 卷会继承镜像内 `/data` 的属主，因此都可以写入。若这个卷是以前以 root 运行的容器创建的，需要在更新镜像后一次性修正权限：
 
 ```bash
 docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:1000 /data
@@ -80,7 +80,7 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:100
 
 推送到 `main` 后，`.github/workflows/deploy.yml` 会自动完成前后端验证、构建发布包并通过 SSH 部署到服务器。Pull request 会跑同一套验证（后端 ruff、pytest 与 75% 行覆盖率门槛、Rust 测试、前端类型检查、测试、构建、包体预算，以及 Playwright 浏览器冒烟），但不会部署；部署任务直接使用这次验证产出的前端 `dist` 和谱面校验器，不再第二次编译。浏览器冒烟复用这次构建的 `frontend/dist`，并用临时 SQLite 起本地 API，不读取生产密钥。`DEPLOY_PORT` 读取 Actions Variable，未配置时使用 22。部署过程中会自动安装后端依赖、执行数据库迁移和默认数据初始化、导入当前 Ban 曲数据、同步谱面元数据与捆绑资源、检查 R2 读写权限，然后重启 systemd 服务并执行健康检查。R2 检查或健康检查失败时，流水线会尝试恢复上一版应用文件并让部署任务失败；不需要人工执行上线命令。
 
-验证任务在 `npm run build` 之后会执行 `npm run precompress`（`frontend/scripts/precompress-dist.mjs`），给足够大的 js/css/html/svg/json/wasm/txt/map 等文件写上同级 `.gz`（gzip 级别 9）和 `.br`（Brotli 质量 11）。png、jpg、webp、avif、woff2 等已压缩格式会跳过。部署任务把带这两个旁路文件的 `frontend/dist` 打进发布包；Docker 前端镜像走同一条命令。不要加 zstd。
+验证任务在 `bun run build` 之后会执行 `bun run precompress`（`frontend/scripts/precompress-dist.mjs`），给足够大的 js/css/html/svg/json/wasm/txt/map 等文件写上同级 `.gz`（gzip 级别 9）和 `.br`（Brotli 质量 11）。png、jpg、webp、avif、woff2 等已压缩格式会跳过。部署任务把带这两个旁路文件的 `frontend/dist` 打进发布包；Docker 前端镜像走同一条命令。不要加 zstd。
 
 主机 Nginx 由运维管理。官方镜像只有 `gzip_static`，Brotli 需要单独安装 [ngx_brotli](https://github.com/google/ngx_brotli) 的 `ngx_http_brotli_static_module`。`infra/nginx/default.conf` 只开启 `gzip_static`（Brotli 指令保持注释，避免未装模块时 `nginx -t` 失败）。给线上 HTTPS 站点合并的片段在 `infra/nginx/precompressed.conf.sample`。`gzip_static` / `brotli_static` 只对 Nginx 自己从磁盘读取的文件生效，反代给 uvicorn 不会用到这些旁路文件。部署脚本会把 `frontend/dist` 设成其他用户可读（默认目录 `/opt/zppz/frontend/dist`）。
 
@@ -97,7 +97,7 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:100
 - `SECRET_KEY`、`ADMIN_SEED_PASSWORD` 为可选项。首次部署时服务器会为 `SECRET_KEY` 自动生成随机值；设置了 `ADMIN_SEED_PASSWORD` 时，`python -m app.prepare` 会创建默认管理员账号。**强烈建议**配置 `SECRET_KEY` 为固定随机值，避免每次重建服务器时密钥漂移。
 - `PREVIEW_ENABLED=true` 时，流水线会要求 `PREVIEW_PUBLIC_BUCKET_NAME`、`PREVIEW_PLAYER_ORIGIN`、`PREVIEW_PUBLIC_ACCESS_KEY_ID`、`PREVIEW_PUBLIC_SECRET_ACCESS_KEY`，并把公开预览播放器发布到 R2。
 
-`SERVER_PIP_INDEX_URL` 建议设为 `https://pypi.tuna.tsinghua.edu.cn/simple`。远程服务器升级 pip 和安装依赖时会先使用该镜像；失败后自动完整重试官方 `https://pypi.org/simple`。GitHub Actions 自身的验证仍使用官方 PyPI 和 npm 源。
+`SERVER_PIP_INDEX_URL` 建议设为 `https://pypi.tuna.tsinghua.edu.cn/simple`。远程服务器升级 pip 和安装依赖时会先使用该镜像；失败后自动完整重试官方 `https://pypi.org/simple`。GitHub Actions 自身的验证仍使用官方 PyPI 源。前端依赖由 Bun 安装。
 
 `OWNER_USER_CODE` 填写网站登录使用的账号 ID（`user_code`），而不是昵称、QQ 号或 GitHub 用户名。目标账号必须已经注册并处于启用状态；配置后，每次部署都会把该账号同步为唯一 Owner，并把原 Owner 保留为管理员。变量为空或未配置时，部署不会修改现有 Owner；变量非空但账号无效时，部署会失败并保留原 Owner。
 

@@ -180,7 +180,11 @@ export function migrate(db: Database): string[] {
   }
 
   const alembicOrder = files.map((file) => file.replace(/\.sql$/, ""));
-  const alembicIndex = alembic ? alembicOrder.indexOf(alembic) : -1;
+  const alembicAliases: Record<string, string> = {
+    "0006_event_phases_swaps_and_submission_metadata": "0006_event_phases_swaps",
+  };
+  const alembicKey = alembic ? (alembicAliases[alembic] ?? alembic) : null;
+  const alembicIndex = alembicKey ? alembicOrder.indexOf(alembicKey) : -1;
 
   for (const file of files) {
     const id = file.replace(/\.sql$/, "");
