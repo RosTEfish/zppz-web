@@ -166,7 +166,7 @@ export function parseMaidata(text: string): { title: string; author: string; lev
   const slotDesigners: Record<string, string> = {};
   const seen = new Set<string>();
   const playable = new Set(
-    [...text.matchAll(/^&inote_([1-7])=(.*?)(?=^&[A-Za-z0-9_]+=|\Z)/gims)].filter((match) => match[2]?.trim()).map((match) => match[1]!),
+    [...text.matchAll(/^&inote_([1-7])=(.*?)(?=^&[A-Za-z0-9_]+=|$(?![\s\S]))/gims)].filter((match) => match[2]?.trim()).map((match) => match[1]!),
   );
   const levels: ParsedLevel[] = [];
   for (const line of text.split(/\r?\n/)) {
@@ -265,6 +265,12 @@ export async function prepareArchive(path: string, destination: string): Promise
     const trackName = files["track.mp3"] ? "track.mp3" : "track.ogg";
     const duration = await audioDuration(files[trackName]!, trackName);
     const names = listSafeArchiveMembers(path).map((item) => item.name);
+    const publicFiles = [
+      { outputName: "maidata.txt", memberName: maidata },
+      { outputName: trackName, memberName: track },
+      { outputName: normalizedCover, memberName: cover },
+    ];
+    if (video) publicFiles.push({ outputName: basename(video).toLowerCase(), memberName: video });
     return {
       parsed: {
         title: parsedMaidata.title,
@@ -274,7 +280,7 @@ export async function prepareArchive(path: string, destination: string): Promise
         coverSuffix: detected.suffix,
         trackDurationSeconds: duration,
         archivePath: path,
-        publicFiles: Object.keys(files).map((name) => ({ outputName: name, memberName: name })),
+        publicFiles,
         hasReadme: names.some((name) => basename(name).toLowerCase() === "readme.txt" || basename(name).toLowerCase() === "readme.md"),
       },
       files,

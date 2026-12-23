@@ -29,11 +29,17 @@ COPY banlist /app/banlist
 COPY ruleDetail /app/ruleDetail
 COPY frontend/dist /app/frontend/dist
 
-RUN groupadd --gid 1000 app \
-    && useradd --uid 1000 --gid app --home-dir /home/app --create-home --shell /usr/sbin/nologin app \
-    && mkdir -p /data \
-    && chmod 755 /usr/local/bin/zppz-chart-validate \
-    && chown -R app:app /app /data /home/app
+RUN set -eux; \
+    if getent passwd bun >/dev/null; then \
+      if getent group bun >/dev/null; then groupmod -n app bun; fi; \
+      usermod -l app -d /home/app -m bun; \
+    else \
+      groupadd --gid 1000 app; \
+      useradd --uid 1000 --gid app --home-dir /home/app --create-home --shell /usr/sbin/nologin app; \
+    fi; \
+    mkdir -p /data /home/app; \
+    chmod 755 /usr/local/bin/zppz-chart-validate; \
+    chown -R app:app /app /data /home/app
 
 ENV HOME=/home/app
 WORKDIR /app/backend-ts

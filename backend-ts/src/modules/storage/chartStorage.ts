@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Database } from "bun:sqlite";
-import { ArchiveParseError, type PreparedArchive } from "../guessGame/importer.ts";
-import { getObjectStore } from "./objectStorage.ts";
+import { ArchiveParseError, prepareArchive, type PreparedArchive } from "../guessGame/importer.ts";
+import { getObjectStore, materializedObject } from "./objectStorage.ts";
 import { safeDownloadName } from "./downloads.ts";
 import { utcNowSqlite } from "../../core/time.ts";
 
@@ -139,6 +139,35 @@ export async function storePreparedChart(options: {
       }
     }
     throw error;
+  }
+}
+
+export async function migrateLegacyChart(options: {
+  eventId: number;
+  sourceKind: string;
+  sourceId: number;
+  storagePath: string;
+  originalFileName: string;
+}): Promise<string> {
+  if (isExtractedStorage(options.storagePath)) {
+    await verifyExtractedChart(options.storagePath);
+    return options.storagePath;
+  }
+  const suffix = extname(options.storagePath).toLowerCase() || extname(options.originalFileName).toLowerCase();
+  const archive = await materializedObject(options.storagePath, suffix);
+  const directory = mkdtempSync(join(tmpdir(), "zppz-migrate-chart-"));
+  try {
+    const prepared = await prepareArchive(archive.path, join(directory, "assets"));
+    return await storePreparedChart({
+      eventId: options.eventId,
+      sourceKind: options.sourceKind,
+      sourceId: options.sourceId,
+      originalFileName: options.originalFileName,
+      prepared,
+    });
+  } finally {
+    archive.cleanup();
+    rmSync(directory, { recursive: true, force: true });
   }
 }
 

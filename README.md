@@ -52,9 +52,9 @@ cd frontend && bun run lint && bun run build
 cd frontend && bun install && bun run build && bunx playwright install chromium && bun run test:e2e
 ```
 
-浏览器冒烟只打开首页、登录页，并用 `python -m app.prepare` 种下的管理员进入账号页。API 金路径仍在 `backend/tests/test_golden_paths.py`。MiaView 预览播放器不在这套测试里。
+浏览器冒烟只打开首页、登录页，并用 Bun `prepare` 种下的管理员进入账号页。API 金路径仍在 `backend/tests/test_golden_paths.py`。MiaView 预览播放器不在这套测试里。
 
-`bun run test:e2e` 会运行 `scripts/e2e_server.sh`：在仓库根目录 `.e2e/` 里建临时 SQLite，执行 `prepare`，再由 FastAPI 托管已经构建的 `frontend/dist`，默认地址是 `http://127.0.0.1:8765`。不需要生产密钥或 R2。解释器优先用 `backend/.venv`，否则用 `python` 或 `python3`。Linux CI 用 `bunx playwright install --with-deps chromium` 安装系统依赖。生产冒烟仍走 Python API，因为这次改动不切换上线运行时。
+`bun run test:e2e` 会运行 `scripts/e2e_server.sh`：在仓库根目录 `.e2e/` 里建临时 SQLite，执行 Bun `prepare`，再由 Bun 后端托管已经构建的 `frontend/dist`，默认地址是 `http://127.0.0.1:8765`。不需要生产密钥或 R2。Linux CI 用 `bunx playwright install --with-deps chromium` 安装系统依赖。生产 systemd 仍启动 Python API。
 
 CI 每次新建数据库。本地如果 `http://127.0.0.1:8765/health` 已经可访问，Playwright 会复用该进程，不会重新执行 `prepare`。管理员默认是 `admin` / `e2e-admin-password`（只存在于冒烟库），可以用 `E2E_ADMIN_CODE`、`E2E_ADMIN_PASSWORD`、`E2E_PORT` 覆盖。
 
@@ -154,6 +154,8 @@ journalctl -u zppz-web-worker -u zppz-web -g contest_signals
 ```bash
 ./.venv/bin/python -m app.manage migrate-extracted-charts --dry-run
 ./.venv/bin/python -m app.manage migrate-extracted-charts
+# Bun 预切换树提供同一命令：
+# cd backend-ts && bun src/cli/manage.ts migrate-extracted-charts --dry-run
 ```
 
 该命令可重复执行。它会先写入并校验解压文件，只有校验通过后才删除对应的原始压缩包、公开包和预览副本。失败或中断时会保留尚未完成迁移的源文件。可用 `--limit` 和 `--event-id` 分批处理。不要在未确认的生产窗口里直接跑全量迁移。

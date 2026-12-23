@@ -704,26 +704,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/submissions/{submission_id}/replace": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Admin Replace Submission
-         * @deprecated
-         */
-        post: operations["admin_replace_submission_api_v1_admin_submissions__submission_id__replace_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/admin/submissions/{submission_id}/resources/rebuild": {
         parameters: {
             query?: never;
@@ -1893,11 +1873,7 @@ export interface paths {
         /** My Submissions */
         get: operations["my_submissions_api_v1_submissions_get"];
         put?: never;
-        /**
-         * Upload Submission
-         * @deprecated
-         */
-        post: operations["upload_submission_api_v1_submissions_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2120,26 +2096,6 @@ export interface paths {
         get: operations["submission_preview_manifest_api_v1_submissions__submission_id__preview_manifest_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/submissions/{submission_id}/replace": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Replace Submission
-         * @deprecated
-         */
-        post: operations["replace_submission_api_v1_submissions__submission_id__replace_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5063,41 +5019,6 @@ export interface operations {
             };
         };
     };
-    admin_replace_submission_api_v1_admin_submissions__submission_id__replace_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                submission_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_admin_replace_submission_api_v1_admin_submissions__submission_id__replace_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AdminStoredFileRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     rebuild_submission_resources_api_v1_admin_submissions__submission_id__resources_rebuild_post: {
         parameters: {
             query?: never;
@@ -7356,39 +7277,6 @@ export interface operations {
             };
         };
     };
-    upload_submission_api_v1_submissions_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_upload_submission_api_v1_submissions_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StoredFileRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     my_j_track_api_v1_submissions_j_track_get: {
         parameters: {
             query?: never;
@@ -7770,41 +7658,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PreviewManifestRead"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    replace_submission_api_v1_submissions__submission_id__replace_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                submission_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_replace_submission_api_v1_submissions__submission_id__replace_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StoredFileRead"];
                 };
             };
             /** @description Validation Error */

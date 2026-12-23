@@ -38,6 +38,11 @@ describe("remaining api routes", () => {
     const health = await app.handle(new Request("http://localhost/health"));
     expect(health.status).toBe(200);
 
+    const openapi = await app.handle(new Request("http://localhost/openapi.json"));
+    expect(openapi.status).toBe(200);
+    const spec = (await openapi.json()) as { paths: Record<string, unknown> };
+    expect(spec.paths["/api/v1/auth/login"]).toBeTruthy();
+
     const missing = await app.handle(
       new Request("http://localhost/api/v1/auth/register", {
         method: "POST",
@@ -46,12 +51,28 @@ describe("remaining api routes", () => {
       }),
     );
     expect(missing.status).toBe(422);
-    const detail = (await missing.json()) as { detail: Array<{ msg: string; loc: string[] }> };
+    const detail = (await missing.json()) as { detail: Array<{ type: string; msg: string; loc: string[] }> };
+    expect(detail.detail.map((item) => item.type)).toEqual(["missing", "missing"]);
     expect(detail.detail.map((item) => item.msg)).toEqual(["Field required", "Field required"]);
     expect(detail.detail.map((item) => item.loc)).toEqual([
       ["body", "qq_id"],
       ["body", "password"],
     ]);
+
+    const shortCode = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "b", qq_id: "1", password: "123456" }),
+      }),
+    );
+    expect(shortCode.status).toBe(422);
+    const shortDetail = (await shortCode.json()) as { detail: Array<{ type: string; msg: string; loc: string[] }> };
+    expect(shortDetail.detail[0]).toMatchObject({
+      type: "string_too_short",
+      loc: ["body", "user_code"],
+      msg: "String should have at least 2 characters",
+    });
 
     const login = await app.handle(
       new Request("http://localhost/api/v1/auth/login", {

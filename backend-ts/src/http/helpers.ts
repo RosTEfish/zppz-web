@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getSettings, repoRoot } from "../core/config.ts";
-import { ApiError, missingField, validationError } from "../core/errors.ts";
+import { ApiError } from "../core/errors.ts";
 import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
 import { hasRole, isOwner, publicUserPayload, userPayload, type UserRow } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
@@ -45,47 +45,6 @@ export function requireRoles(user: UserRow, roles: string[]): void {
   throw new ApiError(403, "没有权限执行此操作");
 }
 
-export async function readJson(request: Request): Promise<Record<string, unknown>> {
-  try {
-    const body = await request.json();
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid");
-    return body as Record<string, unknown>;
-  } catch {
-    throw validationError(["JSON decode error"]);
-  }
-}
-
-export function requireString(body: Record<string, unknown>, key: string, min = 0, max = 10_000): string {
-  const value = body[key];
-  if (value === undefined) throw validationError([missingField(key, body)]);
-  if (typeof value !== "string") throw validationError([`${key}: Input should be a valid string`]);
-  if (value.length < min) throw validationError([`${key}: String should have at least ${min} character${min === 1 ? "" : "s"}`]);
-  if (value.length > max) throw validationError([`${key}: String should have at most ${max} character${max === 1 ? "" : "s"}`]);
-  return value;
-}
-
-export function optionalString(body: Record<string, unknown>, key: string): string | undefined {
-  const value = body[key];
-  if (value == null) return undefined;
-  if (typeof value !== "string") throw validationError([`${key}: Input should be a valid string`]);
-  return value;
-}
-
-export function requireInt(body: Record<string, unknown>, key: string): number {
-  const value = body[key];
-  if (value === undefined) throw validationError([missingField(key, body)]);
-  const parsed = typeof value === "number" ? value : Number(value);
-  if (!Number.isInteger(parsed)) throw validationError([`${key}: Input should be a valid integer`]);
-  return parsed;
-}
-
-export function query(request: Request): URLSearchParams {
-  return new URL(request.url).searchParams;
-}
-
-export function pathParts(pathname: string): string[] {
-  return pathname.split("/").filter(Boolean);
-}
 
 export function currentEventId(db: Database = getDb()): number {
   let event = db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;

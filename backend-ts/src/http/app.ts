@@ -1,8 +1,8 @@
-import { Elysia } from "elysia";
+import { Elysia, t, ValidationError } from "elysia";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, resolve } from "node:path";
 import { getSettings, repoRoot, validatePreview, validateWebhooks } from "../core/config.ts";
-import { ApiError, errorBody, missingField, validationError } from "../core/errors.ts";
+import { ApiError, errorBody, validationError } from "../core/errors.ts";
 import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
 import { hashPassword, verifyAndUpdatePassword, verifyPassword } from "../core/password.ts";
 import {
@@ -42,7 +42,10 @@ import {
 } from "../modules/auth/rateLimit.ts";
 import { can, getPhaseStatus, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
 import { recordDomainEvent } from "../modules/realtime/outbox.ts";
-import { handleRemaining } from "./remaining.ts";
+import { remainingRoutes } from "./remainingRoutes.ts";
+import { moreRoutes } from "./moreRoutes.ts";
+import { fastapiValidationDetail } from "./validation.ts";
+import { buildOpenApiDocument } from "../openapi/document.ts";
 import { phaseSchedule } from "./helpers.ts";
 import { gzipSync } from "node:zlib";
 
@@ -77,25 +80,6 @@ function requireRoles(user: UserRow, roles: string[]): void {
   if (isOwner(user) && roles.some((role) => role === "admin" || role === "pool_editor")) return;
   if (roles.some((role) => hasRole(user, role))) return;
   throw new ApiError(403, "没有权限执行此操作");
-}
-
-async function readJson(request: Request): Promise<Record<string, unknown>> {
-  try {
-    const body = await request.json();
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid");
-    return body as Record<string, unknown>;
-  } catch {
-    throw validationError(["JSON decode error"]);
-  }
-}
-
-function requireString(body: Record<string, unknown>, key: string, min = 0, max = 10_000): string {
-  const value = body[key];
-  if (value === undefined) throw validationError([missingField(key, body)]);
-  if (typeof value !== "string") throw validationError([`${key}: Input should be a valid string`]);
-  if (value.length < min) throw validationError([`${key}: String should have at least ${min} character${min === 1 ? "" : "s"}`]);
-  if (value.length > max) throw validationError([`${key}: String should have at most ${max} character${max === 1 ? "" : "s"}`]);
-  return value;
 }
 
 function eventRead(db: ReturnType<typeof getDb>, eventId: number) {
@@ -156,9 +140,47 @@ function frontendDist(): string {
   return resolve(repoRoot(), "frontend/dist");
 }
 
+function contentTypeFor(path: string): string {
+  switch (extname(path).toLowerCase()) {
+    case ".js":
+    case ".mjs":
+      return "text/javascript; charset=utf-8";
+    case ".css":
+      return "text/css; charset=utf-8";
+    case ".html":
+      return "text/html; charset=utf-8";
+    case ".json":
+    case ".map":
+      return "application/json";
+    case ".svg":
+      return "image/svg+xml";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
+    case ".ico":
+      return "image/x-icon";
+    case ".woff":
+      return "font/woff";
+    case ".woff2":
+      return "font/woff2";
+    case ".txt":
+      return "text/plain; charset=utf-8";
+    case ".webmanifest":
+      return "application/manifest+json";
+    default:
+      return "application/octet-stream";
+  }
+}
+
 function fileResponse(path: string, headers: Record<string, string>, mediaType?: string): Response {
   const bytes = readFileSync(path);
-  return new Response(bytes, { headers: { ...(mediaType ? { "content-type": mediaType } : {}), ...headers } });
+  return new Response(bytes, { headers: { "content-type": mediaType ?? contentTypeFor(path), ...headers } });
 }
 
 export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
@@ -170,13 +192,25 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
   }
 
   const app = new Elysia()
-    .onError(({ error, set }) => {
+    .onError(({ error, code, set }) => {
       if (error instanceof ApiError) {
         set.status = error.status;
         if (error.headers) {
           for (const [key, value] of Object.entries(error.headers)) set.headers[key] = value;
         }
         return errorBody(error.detail);
+      }
+      if (code === "VALIDATION" && error instanceof ValidationError) {
+        set.status = 422;
+        return errorBody(fastapiValidationDetail(error));
+      }
+      if (code === "PARSE") {
+        set.status = 422;
+        return errorBody([{ type: "json_invalid", loc: ["body"], msg: "JSON decode error", input: null }]);
+      }
+      if (code === "NOT_FOUND") {
+        set.status = 404;
+        return errorBody("Not found");
       }
       set.status = 500;
       return errorBody("Internal Server Error");
@@ -187,7 +221,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       if (!accept.includes("gzip")) return;
       if (set.headers["content-encoding"] || (response instanceof Response && response.headers.get("content-encoding"))) return;
       const type = String(set.headers["content-type"] ?? (response instanceof Response ? response.headers.get("content-type") : "application/json") ?? "");
-      if (type.includes("text/event-stream") || type.includes("zip") || type.includes("image/") || type.includes("audio/") || type.includes("video/")) return;
+      if (type.includes("text/event-stream") || type.includes("zip") || type.includes("image/") || type.includes("audio/") || type.includes("video/") || type.includes("javascript") || type.includes("text/css") || type.includes("font/")) return;
       let body: string | null = null;
       const headers = new Headers(response instanceof Response ? response.headers : undefined);
       if (typeof response === "string") body = response;
@@ -222,19 +256,17 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     })
     .options("/*", () => new Response(null, { status: 204 }))
     .get("/health", () => ({ status: "ok" }))
-    .post("/api/v1/auth/register", async ({ request, set }) => {
+    .get("/openapi.json", async () => buildOpenApiDocument())
+    .post("/api/v1/auth/register", async ({ request, set, body }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
       if (enforceIp) {
         rejectLimited(registrationRetryAfter(ip));
         recordRegistration(ip);
       }
-      const body = await readJson(request);
-      const missing = ["user_code", "qq_id", "password"].filter((key) => body[key] === undefined).map((key) => missingField(key, body));
-      if (missing.length) throw validationError(missing);
-      const userCode = requireString(body, "user_code", 2, 64).trim();
-      const qqId = requireString(body, "qq_id", 1, 32).trim();
-      const password = requireString(body, "password", 6, 128);
+      const userCode = body.user_code.trim();
+      const qqId = body.qq_id.trim();
+      const password = body.password;
       const identity = typeof body.identity === "string" ? body.identity : "audience";
       if (!USER_IDENTITIES.has(identity)) throw new ApiError(400, "身份只能是 participant、audience 或 guest");
       if (loadUserByCode(db, userCode)) throw new ApiError(409, "这个参赛 ID 已被注册");
@@ -251,13 +283,19 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       set.status = 201;
       set.headers["set-cookie"] = session.cookie;
       return { user: userPayload(fresh) };
+    }, {
+      body: t.Object({
+        user_code: t.String({ minLength: 2, maxLength: 64 }),
+        qq_id: t.String({ minLength: 1, maxLength: 32 }),
+        password: t.String({ minLength: 6, maxLength: 128 }),
+        identity: t.Optional(t.String()),
+      }),
     })
-    .post("/api/v1/auth/login", async ({ request, set }) => {
+    .post("/api/v1/auth/login", async ({ request, set, body }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
-      const body = await readJson(request);
-      const userCode = requireString(body, "user_code");
-      const password = requireString(body, "password");
+      const userCode = body.user_code;
+      const password = body.password;
       rejectLimited(loginRetryAfter(ip, userCode, enforceIp));
       const user = loadUserByCode(db, userCode);
       const verified = user ? await verifyAndUpdatePassword(password, user.password_hash) : { ok: false, updatedHash: null };
@@ -273,7 +311,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const session = issueSession(db, user);
       set.headers["set-cookie"] = session.cookie;
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
-    })
+    }, { body: t.Object({ user_code: t.String(), password: t.String() }) })
     .post("/api/v1/auth/logout", ({ request, set }) => {
       const db = getDb();
       revokeRequestSession(db, request);
@@ -284,14 +322,13 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const user = requireUser(getDb(), request);
       return { user: userPayload(user) };
     })
-    .put("/api/v1/auth/me", async ({ request }) => {
+    .put("/api/v1/auth/me", async ({ request, body }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const body = await readJson(request);
-      const displayName = requireString(body, "display_name").trim();
+      const displayName = body.display_name.trim();
       if (!displayName) throw validationError(["显示名不能为空"]);
       if (displayName.length > 100) throw validationError(["显示名不能超过 100 个字符"]);
-      const identity = requireString(body, "identity");
+      const identity = body.identity;
       if (!USER_IDENTITIES.has(identity)) throw validationError(["identity is invalid"]);
       if (identity !== user.identity && getPhaseStatus(db).active_phase !== "registration") {
         throw new ApiError(409, "仅报名阶段可以修改参赛身份");
@@ -306,15 +343,14 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const preserved = user.roles.filter((role) => !USER_IDENTITIES.has(role.name)).map((role) => role.id);
       setUserRoles(db, user.id, [...preserved, roles[identity]!.id]);
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
-    })
-    .post("/api/v1/auth/change-password", async ({ request }) => {
+    }, { body: t.Object({ display_name: t.String(), identity: t.String() }) })
+    .post("/api/v1/auth/change-password", async ({ request, body }) => {
       const db = getDb();
       const current = requireCurrentSession(db, request);
       const { ip, enforceIp } = clientContext(request);
       rejectLimited(passwordChangeRetryAfter(ip, current.user.user_code, enforceIp));
-      const body = await readJson(request);
-      const oldPassword = requireString(body, "old_password");
-      const newPassword = requireString(body, "new_password", 6, 128);
+      const oldPassword = body.old_password;
+      const newPassword = body.new_password;
       if (!(await verifyPassword(oldPassword, current.user.password_hash))) {
         recordPasswordChangeFailure(ip, current.user.user_code, enforceIp);
         throw new ApiError(400, "旧密码不正确");
@@ -327,7 +363,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       );
       db.query("DELETE FROM user_sessions WHERE user_id = ? AND id != ?").run(current.user.id, current.session.id);
       return { message: "密码已更新" };
-    })
+    }, { body: t.Object({ old_password: t.String(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) })
     .get("/api/v1/bootstrap", ({ request, set }) => {
       const db = getDb();
       const user = optionalUser(db, request);
@@ -367,12 +403,11 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       set.headers["cache-control"] = PUBLIC_API_CACHE_CONTROL;
       return phaseSchedule(getDb());
     })
-    .put("/api/v1/admin/events/current", async ({ request }) => {
+    .put("/api/v1/admin/events/current", async ({ request, body }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
-      const body = await readJson(request);
       const eventId = currentEventId(db);
-      db.query("UPDATE events SET name = ?, updated_at = ? WHERE id = ?").run(requireString(body, "name", 1, 200), utcNowSqlite(), eventId);
+      db.query("UPDATE events SET name = ?, updated_at = ? WHERE id = ?").run(body.name, utcNowSqlite(), eventId);
       db.query(
         `UPDATE event_settings SET participant_song_limit=?, audience_song_limit=?, draw_songs_per_participant=?, true_love_vote_limit_below_14=?, true_love_vote_limit_at_least_14=?, funny_vote_limit=?, announcement_text=?, updated_at=? WHERE event_id=?`,
       ).run(
@@ -388,6 +423,17 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       );
       recordDomainEvent(db, "contest.updated", { event_id: eventId });
       return eventRead(db, eventId);
+    }, {
+      body: t.Object({
+        name: t.String({ minLength: 1, maxLength: 200 }),
+        participant_song_limit: t.Integer({ minimum: 0, maximum: 50 }),
+        audience_song_limit: t.Integer({ minimum: 0, maximum: 50 }),
+        draw_songs_per_participant: t.Integer({ minimum: 1, maximum: 10 }),
+        true_love_vote_limit_below_14: t.Integer({ minimum: 0, maximum: 50 }),
+        true_love_vote_limit_at_least_14: t.Integer({ minimum: 0, maximum: 50 }),
+        funny_vote_limit: t.Integer({ minimum: 0, maximum: 50 }),
+        announcement_text: t.Optional(t.String()),
+      }),
     })
     .get("/api/v1/assets/rule", () => {
       const file = latestFile("rules", new Set([".pdf"]));
@@ -486,41 +532,9 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       }
       return fileResponse(file, headers);
     })
-    .all("/api/v1/*", async ({ request, set }) => {
-      try {
-        const handled = await handleRemaining(request);
-        if (handled) return handled;
-      } catch (error) {
-        if (error instanceof ApiError) {
-          set.status = error.status;
-          if (error.headers) {
-            for (const [key, value] of Object.entries(error.headers)) set.headers[key] = value;
-          }
-          return errorBody(error.detail);
-        }
-        throw error;
-      }
-      set.status = 404;
-      return errorBody("Not found");
-    })
-    .get("/*", async ({ path, request, set }) => {
-      if (path.startsWith("/api/v1/")) {
-        try {
-          const handled = await handleRemaining(request);
-          if (handled) return handled;
-        } catch (error) {
-          if (error instanceof ApiError) {
-            set.status = error.status;
-            if (error.headers) {
-              for (const [key, value] of Object.entries(error.headers)) set.headers[key] = value;
-            }
-            return errorBody(error.detail);
-          }
-          throw error;
-        }
-        set.status = 404;
-        return errorBody("Not found");
-      }
+    .use(remainingRoutes)
+    .use(moreRoutes)
+    .get("/*", ({ path, set }) => {
       if (path.startsWith("/api/")) {
         set.status = 404;
         return errorBody("Not found");
