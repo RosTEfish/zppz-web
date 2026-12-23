@@ -90,12 +90,16 @@ export function TableSkeleton({ rows = 5 }: { rows?: number }) {
 }
 
 
-export function CardGridSkeleton({ count = 8 }: { count?: number }) {
+export function CardGridSkeleton({ count = 8, coverAspectRatio }: { count?: number; coverAspectRatio?: string }) {
   return (
     <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", lg: "repeat(3, 1fr)", xl: "repeat(4, 1fr)" }, gap: 2 }} aria-busy="true" aria-label="正在加载内容">
       {Array.from({ length: count }).map((_, index) => (
         <Paper key={index} variant="outlined" sx={{ overflow: "hidden" }}>
-          <Skeleton variant="rounded" height={164} />
+          {coverAspectRatio ? (
+            <Skeleton variant="rounded" sx={{ width: "100%", height: "auto", aspectRatio: coverAspectRatio }} />
+          ) : (
+            <Skeleton variant="rounded" height={164} />
+          )}
           <Stack spacing={1} sx={{ p: 2 }}>
             <Skeleton variant="text" height={28} width="70%" />
             <Stack direction="row" spacing={1}>
@@ -128,10 +132,10 @@ export function PageHeader({ icon: Icon, title, meta, actions }: { icon: LucideI
 }
 
 
-export function ResourceState({ loading, error, empty, emptyIcon: EmptyIcon, emptyAction, loadingVariant = "block" }: { loading: boolean; error: string; empty?: string; emptyIcon?: LucideIcon; emptyAction?: ReactNode; loadingVariant?: "block" | "table" | "cards" }) {
+export function ResourceState({ loading, error, empty, emptyIcon: EmptyIcon, emptyAction, loadingVariant = "block", coverAspectRatio }: { loading: boolean; error: string; empty?: string; emptyIcon?: LucideIcon; emptyAction?: ReactNode; loadingVariant?: "block" | "table" | "cards"; coverAspectRatio?: string }) {
   if (loading) {
     if (loadingVariant === "table") return <TableSkeleton />;
-    if (loadingVariant === "cards") return <CardGridSkeleton />;
+    if (loadingVariant === "cards") return <CardGridSkeleton coverAspectRatio={coverAspectRatio} />;
     return <LoadingBlock />;
   }
   if (error) return <Alert severity="error">{error}</Alert>;

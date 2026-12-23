@@ -118,6 +118,8 @@ export interface ChartPreviewStageProps {
   levelLabel?: string;
   canPreview?: boolean;
   idleAction?: ReactNode;
+  /** When set, the idle square cover shrinks to this height so overlay actions stay visible. */
+  fitHeight?: number | null;
   onActivate?: () => void;
   onDeactivate?: () => void;
   onDownload: () => Promise<void>;
@@ -132,6 +134,7 @@ export function ChartPreviewStage({
   levelLabel,
   canPreview = true,
   idleAction,
+  fitHeight,
   onActivate,
   onDeactivate,
   onDownload,
@@ -461,10 +464,14 @@ export function ChartPreviewStage({
   }
 
   if (!active) {
+    const fitted = typeof fitHeight === "number" && fitHeight > 0;
     return (
       <Box
         sx={{
-          width: "100%",
+          width: fitted ? `min(100%, ${fitHeight}px)` : "100%",
+          maxWidth: "100%",
+          maxHeight: fitted ? fitHeight : undefined,
+          mx: fitted ? "auto" : undefined,
           aspectRatio: "1",
           position: "relative",
           overflow: "hidden",
