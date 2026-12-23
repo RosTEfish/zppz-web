@@ -36,7 +36,7 @@ def test_validation_runs_on_pull_requests_and_deploy_reuses_artifacts():
     assert "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2" in workflow
     assert "actions/upload-artifact@v4" in workflow
     assert "actions/download-artifact@v4" in workflow
-    assert workflow.count("npm run build") == 1
+    assert workflow.count("bun run build") == 1
     assert workflow.count("build_chart_validate.sh") == 1
     assert workflow.count("dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable") == 1
     assert "cargo test --manifest-path tools/zppz-chart-validate/Cargo.toml" in workflow
@@ -62,12 +62,12 @@ def test_frontend_release_ships_precompressed_assets():
     package_json = (repo_root / "frontend" / "package.json").read_text(encoding="utf-8")
     script = (repo_root / "frontend" / "scripts" / "precompress-dist.mjs").read_text(encoding="utf-8")
 
-    assert '"precompress": "node scripts/precompress-dist.mjs"' in package_json
-    assert "npm run precompress" in workflow
-    assert workflow.index("npm run precompress") < workflow.index("name: Upload validated frontend")
+    assert '"precompress": "bun scripts/precompress-dist.mjs"' in package_json
+    assert "bun run precompress" in workflow
+    assert workflow.index("bun run precompress") < workflow.index("name: Upload validated frontend")
     assert "frontend/dist/index.html.gz" in workflow
     assert "frontend/dist/index.html.br" in workflow
-    assert "npm run precompress" in dockerfile
+    assert "bun run precompress" in dockerfile
     assert "gzip -9" not in dockerfile
     assert "zstd" not in dockerfile.lower()
     assert "zstd" not in _active_config_lines(sample).lower()
