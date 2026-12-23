@@ -62,7 +62,7 @@ Display (h1–h3 / 品牌字, fontDisplay):
 
 依赖：`@fontsource/outfit`、`@fontsource/noto-serif-sc`。字重经 `fonts.css` 异步加载。正文中文不下载 webfont，走上面的系统黑体栈（`"Noto Sans SC"` 只作为本机已安装字体名，没有对应的 `@font-face`）。
 
-加载字重（控制中文体积）：Outfit 400/600/700；Noto Serif SC **仅 700** 的 `chinese-simplified` 单文件。勿再引入 Noto Sans SC 的远端字重、Serif 900、Outfit 800，也不要把衬线改成 `700.css` 的 unicode-range 切片（切片合计大于这一份单文件，而曲名标题使用 h1–h3，密集页面会把切片都拉下来）。
+加载字重（控制中文体积）：Outfit 400/600/700；Noto Serif SC **仅 700**。构建脚本 `generate:fonts` 从同一份 `chinese-simplified` 文件切出常用字子集（精确 `unicode-range`）和其余字形的小切片。每页下载常用子集；曲名等标题用到子集外的字时再取对应切片，缺字仍由 Noto Serif SC 绘制。勿再引入 Noto Sans SC 的远端字重、Serif 900、Outfit 800，也不要改回整包 `chinese-simplified-700.css` 或 fontsource `700.css` 全量切片入口。
 
 ### Scale（MUI variant 映射）
 
@@ -208,5 +208,5 @@ sh4 = "0 8px 20px -8px rgba(23,23,23,0.10), 0 28px 56px -20px rgba(13,53,41,0.26
 1. 本期不做暗色模式（palette 单 light）。
 2. Admin DataGrid 密度保持紧凑，仅吃 theme 级样式，不逐列重排。
 3. 存量散落的硬编码 `rgba(23,107,82,…)` / `#176B52` sx 值：**被触碰到的文件顺手迁移到 token**，不做全局扫荡替换。
-4. 不新增运行时依赖。中文 webfont 只保留一份 Noto Serif SC 700；`npm run check:bundle` 拒绝再打出 Noto Sans 字体文件，并把这份 CJK woff2 限制在 1.7 MB 以内。
+4. 不新增运行时依赖。中文 webfont 只保留 Noto Serif SC 700 的常用子集与按需切片；`npm run check:bundle` 拒绝再打出 Noto Sans 字体文件和未拆分的 chinese-simplified 整包，并限制常用子集与单片体积。
 5. React dev 工具（react-grab/react-scan/react-doctor）本期不安装：项目有严格 bundle-size 门禁与 CI，用户约束为最小侵入；如需后续单独接入。

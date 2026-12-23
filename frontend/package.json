@@ -11,7 +11,10 @@
   "author": "RosTEfish",
   "type": "module",
   "scripts": {
+    "generate:fonts": "node scripts/generate-heading-fonts.mjs",
+    "predev": "npm run generate:fonts",
     "dev": "vite --configLoader runner --port=3000 --host=0.0.0.0",
+    "prebuild": "npm run generate:fonts",
     "build": "vite build --configLoader runner && npm run check:bundle",
     "precompress": "node scripts/precompress-dist.mjs",
     "preview": "vite preview",
@@ -53,11 +56,14 @@
     "@testing-library/user-event": "^14.6.8",
     "@types/node": "^22.14.0",
     "@vitejs/plugin-react": "^5.0.4",
+    "fontkit": "^3.1.1",
     "jsdom": "^26.1.0",
     "msw": "^2.15.0",
     "openapi-typescript": "^7.13.0",
+    "subset-font": "^2.10.0",
     "typescript": "~5.8.2",
     "vite": "^6.4.6",
-    "vitest": "^3.2.4"
+    "vitest": "^3.2.4",
+    "wawoff2": "^2.0.1"
   }
 }

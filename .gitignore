@@ -31,6 +31,7 @@ logs/
 node_modules/
 frontend/node_modules/
 frontend/dist/
+frontend/src/generated/
 dist/
 .vite/
 .vite-cache/

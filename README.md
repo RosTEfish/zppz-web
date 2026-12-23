@@ -18,7 +18,7 @@ npm install
 npm run dev
 ```
 
-前端 UI 改动遵循 `frontend/DESIGN.md` 设计契约（配色、字体、组件与构建约定）；字体声明表 `frontend/src/fonts.css` 由入口异步加载，勿在别处直接 import @fontsource 样式。
+前端 UI 改动遵循 `frontend/DESIGN.md` 设计契约（配色、字体、组件与构建约定）；字体声明表 `frontend/src/fonts.css` 由入口异步加载，勿在别处直接 import @fontsource 样式。标题用的 Noto Serif SC 700 由 `npm run generate:fonts` 在开发/构建前生成常用子集和 unicode-range 切片。
 
 ## 本地后端
 

@@ -20,8 +20,10 @@ describe("font loading contract", () => {
       "@fontsource/outfit/400.css",
       "@fontsource/outfit/600.css",
       "@fontsource/outfit/700.css",
-      "@fontsource/noto-serif-sc/chinese-simplified-700.css",
+      "./generated/heading-fonts/noto-serif-sc.css",
     ]);
+    expect(fontImports(fontsCss).some((item) => item.includes("chinese-simplified-700"))).toBe(false);
+    expect(fontImports(fontsCss).some((item) => item.includes("noto-serif-sc/700.css"))).toBe(false);
   });
 
   it("uses a system Chinese sans stack for body text and serif fallbacks for headings", () => {

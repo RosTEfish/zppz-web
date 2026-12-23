@@ -68,19 +68,39 @@ if (sansFonts.length) {
   throw new Error(`Noto Sans webfonts must not be emitted: ${sansFonts.join(", ")}`);
 }
 
-const cjkWoff2 = [];
+const headingWoff2 = [];
 for (const file of fontFiles) {
-  if (!file.endsWith(".woff2") || !/noto-serif|chinese-simplified/i.test(file)) continue;
+  if (!file.endsWith(".woff2") || !/noto-serif-sc-700-(?:common|slice-)/i.test(file)) continue;
   const contents = await readFile(file);
-  cjkWoff2.push({ file, bytes: contents.byteLength });
+  headingWoff2.push({ file, bytes: contents.byteLength });
 }
-const cjkBytes = cjkWoff2.reduce((sum, item) => sum + item.bytes, 0);
-const cjkLimit = Math.round(1.7 * 1024 * 1024);
-if (cjkWoff2.length !== 1 || cjkBytes > cjkLimit) {
+const leftoverSingleFile = fontFiles.filter((file) => /chinese-simplified/i.test(file));
+if (leftoverSingleFile.length) {
+  throw new Error(`The unsplit chinese-simplified heading font must not be emitted: ${leftoverSingleFile.join(", ")}`);
+}
+
+const commonFonts = headingWoff2.filter((item) => /noto-serif-sc-700-common/i.test(item.file));
+const sliceFonts = headingWoff2.filter((item) => /noto-serif-sc-700-slice-/i.test(item.file));
+const commonLimit = 350 * 1024;
+const sliceLimit = 48 * 1024;
+if (commonFonts.length !== 1 || commonFonts[0].bytes > commonLimit) {
   throw new Error(
-    `CJK woff2 must be a single Noto Serif SC file within ${format(cjkLimit)}; `
-    + `found ${cjkWoff2.length} file(s), ${format(cjkBytes)}`
-    + (cjkWoff2.length ? `: ${cjkWoff2.map((item) => item.file).join(", ")}` : ""),
+    `Heading common subset must be a single Noto Serif SC woff2 within ${format(commonLimit)}; `
+    + `found ${commonFonts.length} file(s)`
+    + (commonFonts.length ? `, ${format(commonFonts[0].bytes)}` : ""),
   );
 }
-console.log(`CJK woff2 ${format(cjkBytes)} is within the ${format(cjkLimit)} budget`);
+if (sliceFonts.length < 20) {
+  throw new Error(`Heading font slices are missing; found ${sliceFonts.length}`);
+}
+const oversizedSlices = sliceFonts.filter((item) => item.bytes > sliceLimit);
+if (oversizedSlices.length) {
+  throw new Error(
+    `Heading font slices must stay within ${format(sliceLimit)}: `
+    + oversizedSlices.map((item) => `${item.file} ${format(item.bytes)}`).join(", "),
+  );
+}
+console.log(
+  `Heading common subset ${format(commonFonts[0].bytes)} with ${sliceFonts.length} slices `
+  + `(max ${format(Math.max(...sliceFonts.map((item) => item.bytes)))})`,
+);
