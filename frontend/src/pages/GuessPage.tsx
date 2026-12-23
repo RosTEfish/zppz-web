@@ -1,8 +1,9 @@
 import { type ComponentProps, memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Box, Button, Card, CardActionArea, CardContent, CardMedia, Checkbox, Chip, Dialog, DialogContent, DialogTitle as MuiDialogTitle, Divider, FormControl, IconButton, InputLabel, MenuItem, Paper, Select, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography, useMediaQuery, useTheme } from "@mui/material";
+import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, Dialog, DialogContent, DialogTitle as MuiDialogTitle, Divider, FormControl, IconButton, InputLabel, MenuItem, Paper, Select, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography, useMediaQuery, useTheme } from "@mui/material";
 import { useSnackbar } from "notistack";
 import { CheckCheck, ClipboardList, Clock3, Download, Eye, Heart, MessageSquare, Music2, SlidersHorizontal, Sparkles, Vote, X } from "lucide-react";
 import { api, displayPersonName, formatDuration, formatTime, type DesignerGuessOverview, type GuessChartRead, type GuessCommentRead, type LoveVoteQuotaRead } from "../api/v1";
+import { ChartCardCover, CHART_CARD_COVER_ASPECT } from "../components/ChartCardCover";
 import { ChartPreviewStage } from "../components/ChartPreviewDialog";
 import { chartLevelAccent, getChartLevelSlot } from "../components/chartLevelStyle";
 import { DownloadPreparationDialog } from "../components/DownloadPreparationDialog";
@@ -11,6 +12,7 @@ import { queryKeys } from "../api/queryKeys";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfig } from "../contexts/ConfigContext";
 import { useEventTheme } from "../contexts/EventThemeProvider";
+import { useDialogStageFitHeight } from "../hooks/useDialogStageFitHeight";
 
 
 const EMPTY_GUESS_CHARTS: GuessChartRead[] = [];
@@ -121,9 +123,9 @@ const GuessChartCard = memo(function GuessChartCard({ chart, selecting, selected
   const emptyLabel = chartCanGuess ? (candidates.length ? "未选择" : "暂无谱师候选") : isExhibition ? "该类型不参与作者竞猜" : "当前不可竞猜";
   const coverUrl = chart.cover_thumb_path || chart.cover_path;
   return (
-    <Card variant="outlined" data-lane={isJ ? "j" : "normal"} data-level-slot={levelSlot ? `lv_${levelSlot}` : undefined} sx={{ position: "relative", height: "100%", display: "flex", flexDirection: "column", borderWidth: isJ ? 2 : 1, borderColor: selected ? "primary.main" : isJ ? "secondary.main" : "divider", outline: selected ? "2px solid" : "none", outlineColor: "primary.main", contentVisibility: "auto", containIntrinsicSize: "420px" }}>
+    <Card variant="outlined" data-lane={isJ ? "j" : "normal"} data-level-slot={levelSlot ? `lv_${levelSlot}` : undefined} sx={{ position: "relative", height: "100%", display: "flex", flexDirection: "column", borderWidth: isJ ? 2 : 1, borderColor: selected ? "primary.main" : isJ ? "secondary.main" : "divider", outline: selected ? "2px solid" : "none", outlineColor: "primary.main", contentVisibility: "auto", containIntrinsicSize: "560px" }}>
       <CardActionArea onClick={() => onOpen(chart)} sx={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "stretch" }}>
-        {coverUrl ? <CardMedia component="img" height="164" image={coverUrl} alt="" loading="lazy" decoding="async" sx={{ objectFit: "cover", bgcolor: "primary.light" }} /> : <Box sx={{ height: 164, flexShrink: 0, display: "grid", placeItems: "center", backgroundImage: `linear-gradient(135deg, ${palette.tint}, ${palette.wash})`, color: "primary.dark" }}><Music2 size={38} strokeWidth={1.5} /></Box>}
+        <ChartCardCover src={coverUrl} fallbackTint={palette.tint} fallbackWash={palette.wash} />
         <CardContent sx={{ width: "100%", flex: 1, display: "flex", flexDirection: "column", bgcolor: "background.paper", borderTop: levelAccent ? "3px solid" : undefined, borderColor: levelAccent }}>
           <Typography variant="h3" noWrap title={chart.title}>{chart.title}</Typography>
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, flexWrap: "wrap" }}><Chip size="small" label={chart.level} /><Chip size="small" color={isJ ? "secondary" : isExhibition ? "info" : "default"} variant={isJ || isExhibition ? "filled" : "outlined"} label={isJ ? "J 谱" : isExhibition ? "场外" : "普通谱"} /><Chip size="small" color={chart.is_self_selected ? "warning" : "default"} variant={chart.is_self_selected ? "filled" : "outlined"} label={chart.is_self_selected ? "自选" : "非自选"} /></Stack>
@@ -232,7 +234,7 @@ export default function GuessPage() {
       <PageHeader icon={Vote} title="猜谱" meta={`显示 ${filteredCharts.length} / 共 ${allCharts.length} 张谱面`} actions={<><Button variant={selecting ? "contained" : "outlined"} startIcon={<ClipboardList size={17} />} disabled={downloading} onClick={() => { setSelecting(!selecting); if (selecting) clearSelection(); }}>{selecting ? "结束选择" : "批量选择"}</Button>{selecting ? <><Button variant="outlined" startIcon={<CheckCheck size={17} />} disabled={downloading || !filteredCharts.length} onClick={toggleAllFiltered}>{allFilteredSelected ? "取消全选" : "全选当前结果"}</Button><Button variant="contained" startIcon={<Download size={17} />} disabled={!selected.size || downloading} onClick={() => void downloadSelected()}>{downloading ? "正在准备…" : `下载 ${selected.size} 项`}</Button></> : null}</>} />
       {error || designerGuesses.error || voteQuota.error ? <Alert severity="error">{error || designerGuesses.error || voteQuota.error}</Alert> : null}
       {isLoggedIn && voteQuota.data ? <LoveVoteQuotaPanel quota={voteQuota.data} /> : null}
-      <ResourceState loading={charts.loading} error={charts.error} empty={!allCharts.length ? "暂无谱面" : undefined} emptyIcon={Music2} loadingVariant="cards" />
+      <ResourceState loading={charts.loading} error={charts.error} empty={!allCharts.length ? "暂无谱面" : undefined} emptyIcon={Music2} loadingVariant="cards" coverAspectRatio={CHART_CARD_COVER_ASPECT} />
       {allCharts.length ? <GuessFilterPanel levels={levels} level={levelFilter} lane={laneFilter} selfSelected={selfFilter} disabled={downloading} onLevelChange={(value) => { setLevelFilter(value); clearSelection(); }} onLaneChange={(value) => { setLaneFilter(value); clearSelection(); }} onSelfChange={(value) => { setSelfFilter(value); clearSelection(); }} onReset={resetFilters} /> : null}
       {filteredCharts.length ? <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)", lg: "repeat(3, 1fr)", xl: "repeat(4, 1fr)" }, gap: 2 }}>{filteredCharts.map((chart) => <GuessChartCard key={chart.id} chart={chart} selecting={selecting} selected={selected.has(chart.id)} selectionDisabled={downloading} candidates={candidates} candidateLabels={candidateLabels} canGuess={canGuess} guessedUserId={guessedByChart.get(chart.id)} guessBusy={busyGuessGroup === chartGroupIdentity(chart)} onOpen={open} onGuess={saveDesignerGuess} />)}</Box> : allCharts.length ? <Paper variant="outlined" sx={{ py: 7, px: 2, textAlign: "center" }}><Typography color="text.secondary">没有符合当前筛选条件的谱面</Typography><Button variant="outlined" sx={{ mt: 2 }} disabled={downloading} onClick={resetFilters}>清除筛选</Button></Paper> : null}
       <GuessDetailDialog chart={active} designerGuesses={designerGuesses.data} candidateLabels={candidateLabels} voteQuota={voteQuota.data} guessedUserId={active ? guessedByChart.get(active.id) : null} guessBusy={Boolean(active && busyGuessGroup === chartGroupIdentity(active))} canVote={phases?.capabilities.quality_vote ?? true} onGuess={saveDesignerGuess} onClose={() => setActive(null)} onChanged={(next) => { setActive(next); updateChart((items) => items.map((item) => item.id === next.id ? next : item)); }} onQuotaChanged={voteQuota.setData} />
@@ -249,6 +251,7 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
   const { isLoggedIn } = useAuth();
   const theme = useTheme();
   const mobile = useMediaQuery(theme.breakpoints.down("sm"));
+  const { contentRef, fitHeight } = useDialogStageFitHeight(Boolean(chart));
 
   useEffect(() => {
     if (!chart) return;
@@ -318,7 +321,7 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
           <IconButton aria-label="关闭谱面详情" onClick={closeDetail}><X size={20} /></IconButton>
         </Stack>
       </DialogTitle>
-      <DialogContent sx={{ p: { xs: 0, sm: 3 }, bgcolor: "background.default" }}>
+      <DialogContent ref={contentRef} sx={{ p: { xs: 0, sm: 3 }, bgcolor: "background.default" }}>
         <Box
           sx={{
             display: "grid",
@@ -335,6 +338,7 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
             coverUrl={chart.cover_path}
             levelLabel={chart.level}
             canPreview={chart.can_preview !== false}
+            fitHeight={previewActive ? null : fitHeight}
             onActivate={() => setPreviewActive(true)}
             onDownload={download}
           />

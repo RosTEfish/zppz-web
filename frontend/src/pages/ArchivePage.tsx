@@ -6,7 +6,6 @@ import {
   Card,
   CardActionArea,
   CardContent,
-  CardMedia,
   Checkbox,
   Chip,
   Dialog,
@@ -21,15 +20,17 @@ import {
   useMediaQuery,
   useTheme,
 } from "@mui/material";
-import { Archive, CheckCheck, ClipboardList, Clock3, Download, Library, Music2, Users, X } from "lucide-react";
+import { Archive, CheckCheck, ClipboardList, Clock3, Download, Library, Users, X } from "lucide-react";
 import { useSnackbar } from "notistack";
 import { api, formatDuration, type ArchiveChartRead } from "../api/v1";
 import { queryKeys } from "../api/queryKeys";
 import { chartLevelAccent, getChartLevelSlot } from "../components/chartLevelStyle";
+import { ChartCardCover, CHART_CARD_COVER_ASPECT } from "../components/ChartCardCover";
 import { ChartPreviewStage } from "../components/ChartPreviewDialog";
 import { DownloadPreparationDialog } from "../components/DownloadPreparationDialog";
 import { PageHeader, ResourceState, useApiResource } from "../components/PagePrimitives";
 import { useEventTheme } from "../contexts/EventThemeProvider";
+import { useDialogStageFitHeight } from "../hooks/useDialogStageFitHeight";
 
 const EMPTY_CHARTS: ArchiveChartRead[] = [];
 type GroupMode = "edition" | "submitter";
@@ -82,7 +83,7 @@ const ArchiveChartCard = memo(function ArchiveChartCard({
         outline: selected ? "2px solid" : "none",
         outlineColor: "primary.main",
         contentVisibility: "auto",
-        containIntrinsicSize: "380px",
+        containIntrinsicSize: "520px",
         opacity: selecting && !canSelect ? 0.55 : 1,
       }}
     >
@@ -91,13 +92,7 @@ const ArchiveChartCard = memo(function ArchiveChartCard({
         disabled={selecting && (!canSelect || selectionDisabled)}
         sx={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "stretch" }}
       >
-        {coverUrl ? (
-          <CardMedia component="img" height="164" image={coverUrl} alt="" loading="lazy" decoding="async" sx={{ objectFit: "cover", bgcolor: "primary.light" }} />
-        ) : (
-          <Box sx={{ height: 164, flexShrink: 0, display: "grid", placeItems: "center", backgroundImage: `linear-gradient(135deg, ${palette.tint}, ${palette.wash})`, color: "primary.dark" }}>
-            <Music2 size={38} strokeWidth={1.5} />
-          </Box>
-        )}
+        <ChartCardCover src={coverUrl} fallbackTint={palette.tint} fallbackWash={palette.wash} />
         <CardContent sx={{ width: "100%", flex: 1, display: "flex", flexDirection: "column", bgcolor: "background.paper", borderTop: levelAccent ? "3px solid" : undefined, borderColor: levelAccent }}>
           <Typography variant="h3" noWrap title={chart.title}>{chart.title}</Typography>
           <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, flexWrap: "wrap" }}>
@@ -146,6 +141,7 @@ function ArchiveDetailDialog({
   const [downloading, setDownloading] = useState(false);
   const theme = useTheme();
   const mobile = useMediaQuery(theme.breakpoints.down("sm"));
+  const { contentRef, fitHeight } = useDialogStageFitHeight(Boolean(chart));
 
   if (!chart) return null;
 
@@ -179,7 +175,7 @@ function ArchiveDetailDialog({
           <IconButton aria-label="关闭谱面详情" onClick={() => { setPreviewActive(false); onClose(); }}><X size={20} /></IconButton>
         </Stack>
       </DialogTitle>
-      <DialogContent sx={{ p: { xs: 0, sm: 3 }, bgcolor: "background.default" }}>
+      <DialogContent ref={contentRef} sx={{ p: { xs: 0, sm: 3 }, bgcolor: "background.default" }}>
         <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) 300px" }, gap: { xs: 0, sm: 3 }, alignItems: "start" }}>
           <ChartPreviewStage
             active={previewActive}
@@ -189,6 +185,7 @@ function ArchiveDetailDialog({
             coverUrl={chart.cover_path}
             levelLabel={chart.level}
             canPreview={chart.can_preview !== false}
+            fitHeight={previewActive ? null : fitHeight}
             onActivate={() => setPreviewActive(true)}
             onDownload={download}
           />
@@ -397,7 +394,7 @@ export default function ArchivePage() {
           浏览已归档届次的谱面；「按谱师」按投稿提交者归类。可用批量选择打包下载原始包。
         </Typography>
       </Paper>
-      <ResourceState loading={loading} error={error} empty={!allCharts.length ? "暂无往届谱面。管理员在届末「归档并开启新届」后会出现在这里。" : undefined} emptyIcon={Archive} loadingVariant="cards" />
+      <ResourceState loading={loading} error={error} empty={!allCharts.length ? "暂无往届谱面。管理员在届末「归档并开启新届」后会出现在这里。" : undefined} emptyIcon={Archive} loadingVariant="cards" coverAspectRatio={CHART_CARD_COVER_ASPECT} />
       {sections.map((section) => {
         const sectionSelectable = section.charts.filter((chart) => chart.can_download !== false);
         const sectionAllSelected = sectionSelectable.length > 0 && sectionSelectable.every((chart) => selected.has(chart.id));
