@@ -1,6 +1,6 @@
 # ZPPZ Web
 
-这谱谱这赛事平台 V2，使用 React + Vite 前端和 FastAPI 后端。
+这谱谱这赛事平台 V2，使用 React + Vite 前端和 FastAPI 后端。`backend-ts/` 是尚未切换上线的 Bun + Elysia 后端，生产仍由 systemd 启动 Python。
 
 ## 目录
 
@@ -66,7 +66,7 @@ docker compose up --build
 
 默认前端入口：`http://localhost:8080`
 
-API 与 worker 镜像以用户 `app`（uid/gid `1000`）运行。新建的 `zppz-data` 卷会继承镜像内 `/data` 的属主，四个后端服务共用该卷，因此都可以写入。若这个卷是以前以 root 运行的容器创建的，需要在更新镜像后一次性修正权限：
+Compose 使用与生产相同的 SQLite 文件（`/data/zppz_v2.db`），API、投稿 worker 和 webhook worker 共用 `zppz-data` 卷。API 与 worker 镜像以用户 `app`（uid/gid `1000`）运行。新建的 `zppz-data` 卷会继承镜像内 `/data` 的属主，因此都可以写入。若这个卷是以前以 root 运行的容器创建的，需要在更新镜像后一次性修正权限：
 
 ```bash
 docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:1000 /data

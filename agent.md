@@ -3,7 +3,7 @@
 ## Project Snapshot
 
 - Stack: React 19 + Vite + TypeScript frontend, FastAPI + SQLAlchemy + Alembic backend.
-- Frontend lives in `frontend/`; backend lives in `backend/`.
+- Frontend lives in `frontend/`; backend lives in `backend/`. `backend-ts/` is the pre-cutover Bun + Elysia port; production deploy still starts Python.
 - Static event assets live in `bg/`, `ruleDetail/`, and `banlist/`; backend startup copies them into the configured data directory.
 - Production deploy is driven by `.github/workflows/deploy.yml` and `scripts/deploy_remote.sh`.
 

@@ -50,6 +50,11 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
+
       - name: Install 7-Zip
         run: |
           sudo apt-get update
@@ -152,6 +157,22 @@ jobs:
           python -m app.prepare
           python -m app.prepare
           python -m alembic current
+
+      - name: Verify Bun backend
+        working-directory: backend-ts
+        env:
+          DATA_DIR: ${{ runner.temp }}/zppz-bun-verify-data
+          DATABASE_URL: sqlite:///${{ runner.temp }}/zppz-bun-verify.db
+          ADMIN_SEED_PASSWORD: change-me-please
+          SECRET_KEY: ci-bun-secret-key-value
+          WEBHOOK_SIGNING_MASTER_KEY: ci-bun-webhook-signing-key
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bunx tsc --noEmit
+          bun test
+          bun run db:prepare
+          bun run db:prepare
 
       # Same-run artifacts for the deploy job. Pull requests never deploy, and
       # fork PRs cannot upload, so skip the upload there.

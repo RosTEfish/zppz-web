@@ -1,18 +1,4 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: zppz
-      POSTGRES_USER: zppz
-      POSTGRES_PASSWORD: zppz
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U zppz -d zppz"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-
   api:
     build:
       context: .
@@ -20,7 +6,7 @@ services:
       args:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     environment:
-      DATABASE_URL: postgresql+psycopg://zppz:zppz@postgres:5432/zppz
+      DATABASE_URL: sqlite:////data/zppz_v2.db
       DATA_DIR: /data
       SECRET_KEY: ${SECRET_KEY:-zppz-local-dev-key-change-me}
       WEBHOOK_SIGNING_MASTER_KEY: ${WEBHOOK_SIGNING_MASTER_KEY:-zppz-local-dev-webhook-key-change-me}
@@ -30,17 +16,10 @@ services:
       CORS_ORIGINS: http://localhost,http://127.0.0.1,http://localhost:3000,http://127.0.0.1:3000
       SECURE_COOKIES: "false"
       TRUSTED_PROXIES: "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-      WEB_CONCURRENCY: "2"
+      WEB_CONCURRENCY: "1"
       OBJECT_STORAGE_BACKEND: local
-      DB_POOL_SIZE: "5"
-      DB_MAX_OVERFLOW: "5"
-      DB_POOL_TIMEOUT: "30"
-      DB_POOL_RECYCLE: "1800"
     volumes:
       - zppz-data:/data
-    depends_on:
-      postgres:
-        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 10s
@@ -55,7 +34,7 @@ services:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     command: ["python", "-m", "app.worker"]
     environment:
-      DATABASE_URL: postgresql+psycopg://zppz:zppz@postgres:5432/zppz
+      DATABASE_URL: sqlite:////data/zppz_v2.db
       DATA_DIR: /data
       SECRET_KEY: ${SECRET_KEY:-zppz-local-dev-key-change-me}
       WEBHOOK_SIGNING_MASTER_KEY: ${WEBHOOK_SIGNING_MASTER_KEY:-zppz-local-dev-webhook-key-change-me}
@@ -64,10 +43,6 @@ services:
       ADMIN_SEED_PASSWORD: ${ADMIN_SEED_PASSWORD:-zppz-local-admin}
       OBJECT_STORAGE_BACKEND: local
       SUBMISSION_WORKER_CLEANUP: "1"
-      DB_POOL_SIZE: "2"
-      DB_MAX_OVERFLOW: "1"
-      DB_POOL_TIMEOUT: "30"
-      DB_POOL_RECYCLE: "1800"
     volumes:
       - zppz-data:/data
     depends_on:
@@ -83,16 +58,12 @@ services:
         PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
     command: ["python", "-m", "app.webhook_worker"]
     environment:
-      DATABASE_URL: postgresql+psycopg://zppz:zppz@postgres:5432/zppz
+      DATABASE_URL: sqlite:////data/zppz_v2.db
       DATA_DIR: /data
       SECRET_KEY: ${SECRET_KEY:-zppz-local-dev-key-change-me}
       WEBHOOK_SIGNING_MASTER_KEY: ${WEBHOOK_SIGNING_MASTER_KEY:-zppz-local-dev-webhook-key-change-me}
       PUBLIC_BASE_URL: http://localhost:8080
       OBJECT_STORAGE_BACKEND: local
-      DB_POOL_SIZE: "2"
-      DB_MAX_OVERFLOW: "1"
-      DB_POOL_TIMEOUT: "30"
-      DB_POOL_RECYCLE: "1800"
     volumes:
       - zppz-data:/data
     depends_on:
@@ -113,5 +84,4 @@ services:
         condition: service_healthy
 
 volumes:
-  postgres-data:
   zppz-data:

@@ -1,0 +1,30 @@
+{
+  "name": "zppz-web-backend-ts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/server.ts",
+    "start": "bun src/server.ts",
+    "db:prepare": "bun src/cli/prepare.ts",
+    "manage": "bun src/cli/manage.ts",
+    "worker": "bun src/workers/submissionWorker.ts",
+    "webhook-worker": "bun src/workers/webhookWorker.ts",
+    "supervisor": "bun src/workers/supervisor.ts",
+    "export-openapi": "bun src/cli/exportOpenapi.ts",
+    "lint": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "engines": {
+    "bun": "1.5.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "elysia": "1.4.34"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "bun-types": "^1.5.0",
+    "typescript": "5.8.2"
+  }
+}
