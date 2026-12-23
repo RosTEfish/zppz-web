@@ -22,7 +22,9 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Playwright --with-deps can stall on a slow Ubuntu apt mirror; leave room
+    # for a longer install plus the rest of verify.
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -87,10 +89,31 @@ jobs:
 
       # Reuses frontend/dist from the step above and an ephemeral sqlite.
       # No production secrets or R2. Catches a green unit suite whose shell will not load.
+      # --with-deps installs Chromium system packages with apt. A slow Azure
+      # Ubuntu mirror can take well over 10 minutes for the font packages.
       - name: Install Playwright browser
         working-directory: frontend
-        timeout-minutes: 10
-        run: npx playwright install --with-deps chromium
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            'Acquire::Retries "5";' \
+            'Acquire::http::Timeout "60";' \
+            'Acquire::https::Timeout "60";' \
+            | sudo tee /etc/apt/apt.conf.d/80-playwright-retries >/dev/null
+          attempt=1
+          while true; do
+            if npx playwright install --with-deps chromium; then
+              exit 0
+            fi
+            if [ "$attempt" -ge 3 ]; then
+              echo "::error::Playwright browser install failed after ${attempt} attempts."
+              exit 1
+            fi
+            echo "Playwright install attempt ${attempt} failed; retrying."
+            attempt=$((attempt + 1))
+            sleep 15
+          done
 
       - name: Browser smoke tests
         working-directory: frontend
