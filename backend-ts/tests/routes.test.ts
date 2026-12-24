@@ -121,4 +121,65 @@ describe("remaining api routes", () => {
     const token = signPreviewToken("preview/maidata.txt", "text/plain", new Date(Date.now() + 60_000));
     expect(parseLocalAssetToken(token)).toEqual({ key: "preview/maidata.txt", mime: "text/plain" });
   });
+
+  test("static assets keep the current server Content-Type", async () => {
+    const { app } = await withApp();
+    const js = await app.handle(new Request("http://localhost/assets/AdminBanlist-BT97BsK9.js"));
+    expect(js.status).toBe(200);
+    expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    const css = await app.handle(new Request("http://localhost/assets/index-Bn66EHaQ.css"));
+    expect(css.status).toBe(200);
+    expect(css.headers.get("content-type")).toBe("text/css; charset=utf-8");
+    const html = await app.handle(new Request("http://localhost/"));
+    expect(html.status).toBe(200);
+    expect(html.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    const robots = await app.handle(new Request("http://localhost/robots.txt"));
+    expect(robots.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+  });
+
+  test("guess chart zip accepts download_token and sets the confirmation cookie", async () => {
+    const { app } = await withApp();
+    const invalid = await app.handle(new Request("http://localhost/api/v1/guess-game/charts/download.zip?ids=1&download_token=short"));
+    expect(invalid.status).toBe(422);
+    const token = "a".repeat(32);
+    const zip = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=1&download_token=${token}`));
+    expect(zip.status).toBe(200);
+    expect(zip.headers.get("set-cookie") ?? "").toContain(`zppz_download_${token}=1`);
+  });
+
+  test("archive chart listing filters by submitter_user_id", async () => {
+    const { app, db } = await withApp();
+    const now = "2026-01-02 03:04:05.930445";
+    db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES ('old', 'old-event', 0, ?, ?)").run(now, now);
+    const event = db.query("SELECT id FROM events WHERE slug = 'old-event'").get() as { id: number };
+    db.query(
+      "INSERT INTO users (user_code, qq_id, password_hash, identity, display_name, is_active, created_at, updated_at) VALUES ('alice', '1', 'x', 'participant', 'Alice', 1, ?, ?)",
+    ).run(now, now);
+    const user = db.query("SELECT id FROM users WHERE user_code = 'alice'").get() as { id: number };
+    db.query(
+      `INSERT INTO submissions (
+        event_id, user_id, source_song_id, source_kind, track, file_name, storage_path, public_package_status,
+        public_package_message, file_size, review_status, review_note, created_at, updated_at
+      ) VALUES (?, ?, NULL, 'self', 'exhibition', 'chart.zip', 'charts/a.zip', 'ready', '', 1, 'approved', '', ?, ?)`,
+    ).run(event.id, user.id, now, now);
+    const submission = db.query("SELECT id FROM submissions WHERE file_name = 'chart.zip'").get() as { id: number };
+    db.query(
+      `INSERT INTO guess_charts (
+        event_id, title, author, designer, level, lane, guess_group_key, source_submission_type, source_submission_id,
+        source_level_slot, cover_path, storage_path, is_self_selected, plays, created_at, updated_at
+      ) VALUES (?, 'Song', 'Artist', 'Designer', '13', 'master', 'song', 'exhibition', ?, '1', '', 'charts/a.zip', 0, 0, ?, ?)`,
+    ).run(event.id, submission.id, now, now);
+
+    const listed = await app.handle(new Request("http://localhost/api/v1/guess-archive/charts"));
+    expect(listed.status).toBe(200);
+    const rows = (await listed.json()) as Array<{ submitter_user_id: number | null; created_at: string }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.submitter_user_id).toBe(user.id);
+    expect(rows[0]?.created_at).toBe("2026-01-02T03:04:05.930445");
+
+    const filtered = await app.handle(new Request(`http://localhost/api/v1/guess-archive/charts?submitter_user_id=${user.id}`));
+    expect(((await filtered.json()) as unknown[]).length).toBe(1);
+    const missed = await app.handle(new Request("http://localhost/api/v1/guess-archive/charts?submitter_user_id=999999"));
+    expect(((await missed.json()) as unknown[]).length).toBe(0);
+  });
 });

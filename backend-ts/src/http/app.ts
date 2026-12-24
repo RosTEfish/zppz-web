@@ -136,7 +136,45 @@ function frontendDist(): string {
 }
 
 function contentTypeFor(path: string): string {
-  return Bun.file(path).type || "application/octet-stream";
+  switch (extname(path).toLowerCase()) {
+    case ".js":
+    case ".mjs":
+      return "text/javascript; charset=utf-8";
+    case ".css":
+      return "text/css; charset=utf-8";
+    case ".html":
+    case ".htm":
+      return "text/html; charset=utf-8";
+    case ".json":
+      return "application/json";
+    case ".svg":
+      return "image/svg+xml";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
+    case ".ico":
+      return "image/vnd.microsoft.icon";
+    case ".woff":
+      return "font/woff";
+    case ".woff2":
+      return "font/woff2";
+    case ".txt":
+      return "text/plain; charset=utf-8";
+    case ".webmanifest":
+      return "application/manifest+json";
+    case ".wasm":
+      return "application/wasm";
+    case ".pdf":
+      return "application/pdf";
+    default:
+      return "application/octet-stream";
+  }
 }
 
 function fileResponse(path: string, headers: Record<string, string>, mediaType?: string): Response {
@@ -460,18 +498,18 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     })
     .get("/", () => {
       const index = resolve(frontendDist(), "index.html");
-      if (existsSync(index)) return fileResponse(index, { "cache-control": FRONTEND_HTML_CACHE_CONTROL }, "text/html");
+      if (existsSync(index)) return fileResponse(index, { "cache-control": FRONTEND_HTML_CACHE_CONTROL }, "text/html; charset=utf-8");
       return { message: "Frontend build not found. Run `cd frontend && bun run build`." };
     })
     .get("/robots.txt", () => {
       const file = resolve(frontendDist(), "robots.txt");
-      if (existsSync(file)) return fileResponse(file, { "cache-control": TEXT_RESOURCE_CACHE_CONTROL }, "text/plain");
-      return new Response(ROBOTS_TXT_FALLBACK, { headers: { "content-type": "text/plain", "cache-control": TEXT_RESOURCE_CACHE_CONTROL } });
+      if (existsSync(file)) return fileResponse(file, { "cache-control": TEXT_RESOURCE_CACHE_CONTROL }, "text/plain; charset=utf-8");
+      return new Response(ROBOTS_TXT_FALLBACK, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": TEXT_RESOURCE_CACHE_CONTROL } });
     })
     .get("/llms.txt", () => {
       const file = resolve(frontendDist(), "llms.txt");
-      if (existsSync(file)) return fileResponse(file, { "cache-control": TEXT_RESOURCE_CACHE_CONTROL }, "text/plain");
-      return new Response(LLMS_TXT_FALLBACK, { headers: { "content-type": "text/plain", "cache-control": TEXT_RESOURCE_CACHE_CONTROL } });
+      if (existsSync(file)) return fileResponse(file, { "cache-control": TEXT_RESOURCE_CACHE_CONTROL }, "text/plain; charset=utf-8");
+      return new Response(LLMS_TXT_FALLBACK, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": TEXT_RESOURCE_CACHE_CONTROL } });
     })
     .get("/assets/*", ({ params, set }) => {
       const rel = String((params as { "*": string })["*"] ?? "");
@@ -494,7 +532,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         return errorBody("Not found");
       }
       const index = resolve(frontendDist(), "index.html");
-      if (existsSync(index)) return fileResponse(index, { "cache-control": FRONTEND_HTML_CACHE_CONTROL }, "text/html");
+      if (existsSync(index)) return fileResponse(index, { "cache-control": FRONTEND_HTML_CACHE_CONTROL }, "text/html; charset=utf-8");
       return { message: "Frontend build not found. Run `cd frontend && bun run build`." };
     });
 

@@ -157,7 +157,7 @@ export function buildGuessStats(db: Database, scope: string, includeDetails = fa
         is_own_chart: isOwn,
         is_counted: isCounted,
         is_correct: isCorrect,
-        updated_at: formatNaiveJson(guess.updated_at),
+        updated_at: formatNaiveJson(guess.updated_at == null ? null : String(guess.updated_at)),
       });
     }
   }

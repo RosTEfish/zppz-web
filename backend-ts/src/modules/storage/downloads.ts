@@ -17,6 +17,21 @@ export function safeDownloadName(value: string, fallback: string): string {
   return cleaned.slice(0, 180) || fallback;
 }
 
+export function requireDownloadToken(value: string | null | undefined): string | null {
+  if (value == null || value === "") return null;
+  if (!DOWNLOAD_TOKEN_PATTERN.test(value)) {
+    throw new ApiError(422, [
+      {
+        type: "string_pattern_mismatch",
+        loc: ["query", "download_token"],
+        msg: "String should match pattern '^[a-f0-9]{32}$'",
+        input: value,
+      },
+    ]);
+  }
+  return value;
+}
+
 export function parseCsvIds(
   value: string | null,
   options: { required: boolean; maxItems: number; emptyDetail: string; limitDetail: string },

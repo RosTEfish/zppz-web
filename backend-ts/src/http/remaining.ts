@@ -70,7 +70,59 @@ export function serializeChart(db: ReturnType<typeof getDb>, chart: Record<strin
   return payload;
 }
 
-export async function chartZip(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], fileName: string) {
+function submitterLabel(user: { display_name?: unknown; user_code?: unknown } | null): string {
+  if (!user) return "未知提交者";
+  const label = String(user.display_name ?? "").trim() || String(user.user_code ?? "").trim();
+  return label || "未知提交者";
+}
+
+export function serializeArchiveChart(db: ReturnType<typeof getDb>, chart: Record<string, unknown>) {
+  const payload = serializeChart(db, chart, null);
+  payload.designer = chart.designer;
+  const event = db.query("SELECT name FROM events WHERE id = ?").get(chart.event_id as number) as { name: string } | null;
+  const stem = chart.cover_path ? basename(String(chart.cover_path)).replace(/\.[^.]+$/, "") : "";
+  const sourceType = String(chart.source_submission_type ?? "");
+  const sourceId = chart.source_submission_id == null ? null : Number(chart.source_submission_id);
+  let submitterUserId: number | null = null;
+  let submitter = "未知提交者";
+  let canDownload = false;
+  if (sourceType === "admin") {
+    submitter = "管理端导入";
+    canDownload = sourceId != null && Boolean(db.query("SELECT id FROM admin_guess_archives WHERE id = ?").get(sourceId));
+  } else if (sourceId != null && ["normal", "j", "exhibition"].includes(sourceType)) {
+    const submission = db.query("SELECT user_id, storage_path FROM submissions WHERE id = ?").get(sourceId) as
+      | { user_id: number; storage_path: string | null }
+      | null;
+    if (submission) {
+      submitterUserId = Number(submission.user_id);
+      const user = db.query("SELECT display_name, user_code FROM users WHERE id = ?").get(submission.user_id) as
+        | { display_name: string; user_code: string }
+        | null;
+      submitter = submitterLabel(user);
+      canDownload = Boolean(submission.storage_path);
+    }
+  }
+  payload.event_id = chart.event_id;
+  payload.event_name = event?.name ?? "";
+  payload.submitter_user_id = submitterUserId;
+  payload.submitter_label = submitter;
+  payload.cover_path = chart.cover_path ? `/api/v1/guess-archive/charts/${chart.id}/cover?v=${stem}` : "";
+  payload.cover_thumb_path = chart.cover_path ? `/api/v1/guess-archive/charts/${chart.id}/cover-thumb?v=${stem}` : "";
+  payload.love_votes = 0;
+  payload.funny_votes = 0;
+  payload.my_votes = [];
+  payload.can_download = canDownload;
+  payload.can_preview = getSettings().previewEnabled && sourceId != null;
+  return payload;
+}
+
+export async function chartZip(
+  db: ReturnType<typeof getDb>,
+  charts: Array<Record<string, unknown>>,
+  missing: number[],
+  fileName: string,
+  downloadToken?: string | null,
+) {
   const entries = [];
   for (const chart of charts) {
     const storage = String(chart.storage_path || "");
@@ -92,5 +144,5 @@ export async function chartZip(db: ReturnType<typeof getDb>, charts: Array<Recor
     }
   }
   if (missing.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(`缺少谱面：${missing.join(", ")}`), stored: false });
-  return zipResponse(await buildZip(entries), fileName);
+  return zipResponse(await buildZip(entries), fileName, downloadToken);
 }

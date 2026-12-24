@@ -24,8 +24,33 @@ export function formatSqliteUtc(date: Date): string {
   return `${day} ${hms}.${micros}`;
 }
 
+function formatSqliteUtcMicros(epochMs: number, micros: number): string {
+  const iso = new Date(epochMs).toISOString();
+  const [day, rest] = iso.split("T");
+  const hms = rest!.slice(0, 8);
+  const frac = String(micros).padStart(6, "0");
+  if (frac === "000000") return `${day} ${hms}`;
+  return `${day} ${hms}.${frac}`;
+}
+
+type WallInstant = {
+  epochNanoseconds: bigint;
+  add(duration: { hours: number }): WallInstant;
+};
+
+function wallClock(): { instant(): WallInstant } {
+  return (globalThis as unknown as { Temporal: { Now: { instant(): WallInstant } } }).Temporal.Now;
+}
+
+function sqliteFromInstant(instant: WallInstant): string {
+  const epochMicros = instant.epochNanoseconds / 1000n;
+  const micros = Number(((epochMicros % 1_000_000n) + 1_000_000n) % 1_000_000n);
+  const epochMs = Number(epochMicros / 1000n);
+  return formatSqliteUtcMicros(epochMs, micros);
+}
+
 export function utcNowSqlite(): string {
-  return formatSqliteUtc(new Date());
+  return sqliteFromInstant(wallClock().instant());
 }
 
 export function parseSqliteUtc(value: string | Date | null | undefined): Date | null {
@@ -66,8 +91,9 @@ export function utcIso(value: string | Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z").replace(".000Z", "Z");
 }
 
-export function addHoursSqlite(hours: number, from = new Date()): string {
-  return formatSqliteUtc(new Date(from.getTime() + hours * 3600 * 1000));
+export function addHoursSqlite(hours: number, from?: Date): string {
+  if (from) return formatSqliteUtc(new Date(from.getTime() + hours * 3600 * 1000));
+  return sqliteFromInstant(wallClock().instant().add({ hours }));
 }
 
 export function isExpired(expiresAt: string, now = new Date()): boolean {

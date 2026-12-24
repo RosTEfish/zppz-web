@@ -24,7 +24,7 @@ already matches and what remains before a runtime switch.
 - Local and R2 object storage adapters, signed preview tokens, ZIP downloads through JSZip
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
 - maidata normalization, audio duration via `music-metadata`, 7z/zip/rar extraction through the official `7z` CLI
-- OpenAPI path membership comes from the Elysia route inventory. Request body, query, and path schemas are overlaid from those route definitions.
+- OpenAPI path membership comes from the Elysia route inventory. Operation schemas, including request bodies, query parameters, and response models, come from the FastAPI contest catalog so `frontend/src/api/generated.ts` stays the same as main.
 - FastAPI-style 422 payloads for missing JSON fields, query bounds, and invalid JSON. Invalid JSON `loc` includes the decode offset.
 - Admin submission `limit`/`offset` use the same FastAPI bounds and 422 messages
 - Unknown `/api/...` paths return HTTP 200 with `{"detail":"Not found"}`, matching the current Python process
@@ -34,7 +34,7 @@ already matches and what remains before a runtime switch.
 - Docker Compose API/workers/frontend build on Bun; Compose stays on SQLite
 - Frontend install, `check:api`, lint, unit tests, build, precompress, and Playwright smoke succeed under Bun 1.5.0
 - Playwright smoke boots the Bun API through `scripts/e2e_server.sh`
-- Frontend static assets are served with `Bun.file(path).type`
+- Frontend static assets use the same `Content-Type` values as the current Starlette responses, including charset spacing and `.wasm` / `.json` / `.ico`.
 - `scripts/deploy_remote.sh` and `scripts/run_web_with_worker.sh` accept `BACKEND_RUNTIME=python|bun`. The default remains `python`. The deploy workflow does not set `BACKEND_RUNTIME`.
 
 ## Live Python/Bun comparison
@@ -83,12 +83,10 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 ## Remaining differences before cutover
 
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
-- `created_at` JSON keeps Python's naive ISO shape, but Bun writes millisecond precision padded to six digits (`...999000`). Python writes microseconds (`...930445`). JavaScript `Date` does not provide microseconds.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
-- OpenAPI response schemas and operation metadata still come from the contest catalog. Request schemas come from the Elysia routes. Response models are not declared on the Elysia handlers.
+- OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
 - Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
 - Webhook publication snapshots the first stored guess cover. Charts without a stored cover still publish `cover: null`.
-- Static `Content-Type` values from `Bun.file(path).type` can differ from the old table in charset spacing, and for `.wasm` / `.json`. The browser-facing types for the served frontend assets stayed usable.
 
 ## Handwritten pieces Elysia does not replace
 
@@ -111,4 +109,6 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 - Empty databases receive today's full schema in `0001_initial.sql`, matching current Alembic `create_all`. Older Alembic databases still need the incremental SQL files.
 - Alembic revision `0006_event_phases_swaps` matches the SQL filename; the version file name is longer than the revision id.
 - Song create and update treat omitted `song_type` as `"A"`, matching FastAPI `SongCreate`.
+- Stored SQLite timestamps keep their microsecond text when read back. New `created_at` and session-expiry writes use Bun `Temporal` microseconds, matching Python's six-digit text.
+- Deprecated multipart routes stay in the OpenAPI export because main's FastAPI document already includes them.
 - JSZip stores already-compressed media and deflates text. `createFolders: false` keeps directory entries out of download archives, matching Python `zipfile`.

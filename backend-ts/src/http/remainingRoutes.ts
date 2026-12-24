@@ -19,7 +19,7 @@ import { eventStreamResponse } from "../modules/realtime/stream.ts";
 import { enqueueUploadJob, serializeProcessingJob } from "../modules/submissions/processing.ts";
 import { completeLegacyUpload, formFlag } from "../modules/submissions/legacyUpload.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { buildZip, fileDownloadResponse, parseCsvIds, zipResponse } from "./zipHelpers.ts";
+import { buildZip, fileDownloadResponse, parseCsvIds, requireDownloadToken, zipResponse } from "./zipHelpers.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { ensurePreviewBundle, manifestPayload } from "../modules/preview/service.ts";
 import { parseLocalAssetToken } from "../modules/preview/tokens.ts";
@@ -37,7 +37,7 @@ import {
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
 import { isExtractedStorage, loadManifest, materializedMembers, zipDownloadName } from "../modules/storage/chartStorage.ts";
-import { chartVisible, chartZip, loveBucket, serializeChart } from "./remaining.ts";
+import { chartVisible, chartZip, loveBucket, serializeArchiveChart, serializeChart } from "./remaining.ts";
 import { readFileSync } from "node:fs";
 
 const idParam = t.Object({ id: t.Numeric() });
@@ -341,9 +341,9 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         .map((id) => db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(id, eventId) as Record<string, unknown> | null)
         .filter((row): row is Record<string, unknown> => Boolean(row && chartVisible(row, publicOnly)));
       const missing = ids.filter((id) => !charts.some((chart) => Number(chart.id) === id));
-      return chartZip(db, charts, missing, "guess-charts.zip");
+      return chartZip(db, charts, missing, "guess-charts.zip", requireDownloadToken(query.download_token ?? null));
     },
-    { query: t.Object({ ids: t.Optional(t.String()) }) },
+    { query: t.Object({ ids: t.String(), download_token: t.Optional(t.String()) }) },
   )
   .get(
     "/api/v1/guess-game/charts/download-metadata",
@@ -355,7 +355,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         file_size: 0,
       };
     },
-    { query: t.Object({ ids: t.Optional(t.String()) }) },
+    { query: t.Object({ ids: t.String() }) },
   )
   .get(
     "/api/v1/guess-game/charts/:chart_id/cover",
@@ -588,9 +588,12 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
           ? db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE events.is_current = 0 AND guess_charts.event_id = ? ORDER BY guess_charts.id").all(Number(eventId))
           : db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE events.is_current = 0 ORDER BY events.id DESC, guess_charts.id").all()
       ) as Array<Record<string, unknown>>;
-      return rows.map((row) => serializeChart(db, row, null));
+      const payloads = rows.map((row) => serializeArchiveChart(db, row));
+      const submitterId = query.submitter_user_id;
+      if (submitterId == null) return payloads;
+      return payloads.filter((row) => row.submitter_user_id === Number(submitterId));
     },
-    { query: t.Object({ event_id: t.Optional(t.Numeric()) }) },
+    { query: t.Object({ event_id: t.Optional(t.Numeric()), submitter_user_id: t.Optional(t.Numeric()) }) },
   )
   .get(
     "/api/v1/guess-archive/charts/:chart_id",
@@ -598,7 +601,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const db = getDb();
       const chart = db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(Number(params.chart_id)) as Record<string, unknown> | null;
       if (!chart) throw new ApiError(404, "谱面不存在");
-      return serializeChart(db, chart, null);
+      return serializeArchiveChart(db, chart);
     },
     { params: chartIdParam },
   )

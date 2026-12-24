@@ -16,7 +16,7 @@ import { enqueueUploadJob, rebuildEventCharts, serializeProcessingJob, syncParse
 import { completeLegacyUpload } from "../modules/submissions/legacyUpload.ts";
 import { decodeSongPoolCsv, parseSongPoolCsv, writeSongPoolCsv } from "../modules/songPool/csv.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { fileDownloadResponse, parseCsvIds } from "../modules/storage/downloads.ts";
+import { fileDownloadResponse, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { ensurePreviewBundle, manifestPayload } from "../modules/preview/service.ts";
 import { enqueueChartStorageDeletion, isExtractedStorage, loadManifest, materializedMembers, storePreparedChart, zipDownloadName } from "../modules/storage/chartStorage.ts";
@@ -26,6 +26,39 @@ import { chartZip, serializeChart } from "./remaining.ts";
 import { buildGuessDetails, buildGuessStats } from "../modules/guessGame/stats.ts";
 import { userPayload } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
+
+const TRACK_VALUES = ["normal", "j", "exhibition"] as const;
+
+function parseTracks(tracks: string | null | undefined, track: string | null | undefined): string[] | null {
+  if (tracks != null) {
+    const selected: string[] = [];
+    for (const item of tracks.split(",")) {
+      const value = item.trim().toLowerCase();
+      if (!value) continue;
+      if (!TRACK_VALUES.includes(value as (typeof TRACK_VALUES)[number])) throw new ApiError(422, "投稿类型必须为 normal、j 或 exhibition");
+      if (!selected.includes(value)) selected.push(value);
+    }
+    if (!selected.length) throw new ApiError(422, "请至少选择一个赛道");
+    return selected;
+  }
+  if (track) {
+    const value = track.trim().toLowerCase();
+    if (!TRACK_VALUES.includes(value as (typeof TRACK_VALUES)[number])) throw new ApiError(422, "投稿类型必须为 normal、j 或 exhibition");
+    return [value];
+  }
+  return null;
+}
+
+function selectAdminDownloads(db: ReturnType<typeof getDb>, ids: string | null | undefined, tracks: string | null | undefined, track: string | null | undefined) {
+  const selectedIds = parseCsvIds(ids ?? null, { required: false, maxItems: 500, emptyDetail: "请至少选择一份投稿", limitDetail: "一次最多下载 500 份投稿" });
+  const selectedTracks = parseTracks(tracks, track);
+  const eventId = currentEventId(db);
+  let rows = db.query("SELECT * FROM submissions WHERE event_id = ? ORDER BY id ASC").all(eventId) as Array<Record<string, unknown>>;
+  if (selectedIds) rows = rows.filter((row) => selectedIds.includes(Number(row.id)));
+  if (selectedTracks) rows = rows.filter((row) => selectedTracks.includes(String(row.track)));
+  if (!rows.length) throw new ApiError(404, "没有可下载的投稿");
+  return { rows, selectedIds, selectedTracks };
+}
 
 function requireParticipant(user: { identity: string }) {
   if (user.identity !== "participant") throw new ApiError(403, "仅参赛者可以上传投稿");
@@ -329,23 +362,29 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
     async ({ request, query }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
-      const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一份投稿", limitDetail: "一次最多选择 100 份投稿" })!;
-      const charts = ids
-        .map((id) => db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(id, currentEventId(db)) as Record<string, unknown> | null)
-        .filter((row): row is Record<string, unknown> => Boolean(row))
-        .map((row) => ({ ...row, title: row.file_name, storage_path: row.storage_path }));
-      return chartZip(db, charts, ids.filter((id) => !charts.some((row) => Number((row as Record<string, unknown>).id) === id)), "submissions.zip");
+      const selected = selectAdminDownloads(db, query.ids, query.tracks, query.track);
+      const charts = selected.rows.map((row) => ({ ...row, title: row.file_name, storage_path: row.storage_path }));
+      return chartZip(db, charts, [], "submissions.zip", requireDownloadToken(query.download_token ?? null));
     },
-    { query: t.Object({ ids: t.Optional(t.String()) }) },
+    { query: t.Object({ ids: t.Optional(t.String()), tracks: t.Optional(t.String()), track: t.Optional(t.String()), download_token: t.Optional(t.String()) }) },
   )
   .get(
     "/api/v1/admin/submissions/download-metadata",
     ({ request, query }) => {
-      requireRoles(requireUser(getDb(), request), ["admin", "pool_editor"]);
-      const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一份投稿", limitDetail: "一次最多选择 100 份投稿" })!;
-      return { download_url: `/api/v1/admin/submissions/download.zip?ids=${ids.join(",")}`, file_name: "submissions.zip", file_size: 0 };
+      const db = getDb();
+      requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
+      const selected = selectAdminDownloads(db, query.ids, query.tracks, query.track);
+      const params = new URLSearchParams();
+      if (selected.selectedIds) params.set("ids", selected.selectedIds.join(","));
+      if (selected.selectedTracks) params.set("tracks", selected.selectedTracks.join(","));
+      const queryText = params.toString();
+      return {
+        download_url: `/api/v1/admin/submissions/download.zip${queryText ? `?${queryText}` : ""}`,
+        file_name: "submissions.zip",
+        file_size: 0,
+      };
     },
-    { query: t.Object({ ids: t.Optional(t.String()) }) },
+    { query: t.Object({ ids: t.Optional(t.String()), tracks: t.Optional(t.String()), track: t.Optional(t.String()) }) },
   )
   .get(
     "/api/v1/admin/submissions/:id/download",
@@ -377,9 +416,9 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const charts = ids
         .map((id) => db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(id) as Record<string, unknown> | null)
         .filter((row): row is Record<string, unknown> => Boolean(row));
-      return chartZip(db, charts, ids.filter((id) => !charts.some((chart) => Number(chart.id) === id)), "archive-charts.zip");
+      return chartZip(db, charts, ids.filter((id) => !charts.some((chart) => Number(chart.id) === id)), "archive-charts.zip", requireDownloadToken(query.download_token ?? null));
     },
-    { query: t.Object({ ids: t.Optional(t.String()) }) },
+    { query: t.Object({ ids: t.String(), download_token: t.Optional(t.String()) }) },
   )
   .get(
     "/api/v1/guess-archive/charts/download-metadata",
@@ -387,7 +426,7 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一张谱面", limitDetail: "一次最多选择 100 张谱面" })!;
       return { download_url: `/api/v1/guess-archive/charts/download.zip?ids=${ids.join(",")}`, file_name: "archive-charts.zip", file_size: 0 };
     },
-    { query: t.Object({ ids: t.Optional(t.String()) }) },
+    { query: t.Object({ ids: t.String() }) },
   )
   .get(
     "/api/v1/guess-archive/charts/:chart_id/cover-thumb",
@@ -566,9 +605,11 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
     ({ request, query }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
-      return buildGuessStats(db, query.scope ?? "all", query.include_details === "true");
+      const details = query.include_details;
+      const includeDetails = details === true || details === "true" || details === "1" || details === "yes" || details === "on";
+      return buildGuessStats(db, query.scope ?? "all", includeDetails);
     },
-    { query: t.Object({ scope: t.Optional(t.String()), include_details: t.Optional(t.String()) }) },
+    { query: t.Object({ scope: t.Optional(t.String()), include_details: t.Optional(t.Union([t.Boolean(), t.String()])) }) },
   )
   .get(
     "/api/v1/admin/guess-game/stats/details",
