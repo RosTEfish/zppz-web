@@ -4,7 +4,7 @@ import { basename, join, resolve } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import { Elysia, t } from "elysia";
 import { ApiError } from "../core/errors.ts";
-import { hasAdminAccess } from "../core/roles.ts";
+import { hasAdminAccess, hasRole } from "../core/roles.ts";
 import { optionalUser, requireUser } from "../core/session.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { getSettings } from "../core/config.ts";
@@ -22,7 +22,7 @@ import { manifestPayload, preparePreviewManifest } from "../modules/preview/serv
 import { enqueueChartStorageDeletion, isExtractedStorage, loadManifest, materializedMembers, memberCompressStored, storePreparedChart, zipDownloadName } from "../modules/storage/chartStorage.ts";
 import { ArchiveParseError, prepareArchive } from "../modules/guessGame/importer.ts";
 import { currentEventId, fileResponse, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
-import { archiveBatchDownload, archiveBatchMetadata, archiveChartDownload, archiveChartMetadata, chartZip, serializeChart } from "./remaining.ts";
+import { adminBatchDownload, adminBatchMetadata, archiveBatchDownload, archiveBatchMetadata, archiveChartDownload, archiveChartMetadata, serializeChart, submissionDownloadMetadata } from "./remaining.ts";
 import { buildGuessDetails, buildGuessStats } from "../modules/guessGame/stats.ts";
 import { userPayload } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
@@ -169,12 +169,12 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
   )
   .get(
     "/api/v1/submissions/:id/download-metadata",
-    ({ request, params }) => {
+    async ({ request, params }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const row = db.query("SELECT * FROM submissions WHERE id = ? AND user_id = ?").get(Number(params.id), user.id) as Record<string, unknown> | null;
-      if (!row) throw new ApiError(404, "投稿不存在");
-      return { download_url: `/api/v1/submissions/${row.id}/download`, file_name: zipDownloadName(String(row.file_name)), file_size: Number(row.file_size ?? 0) };
+      const row = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
+      if (!row || (Number(row.user_id) !== user.id && !hasAdminAccess(user) && !hasRole(user, "pool_editor"))) throw new ApiError(404, "投稿不存在");
+      return submissionDownloadMetadata(row, `/api/v1/submissions/${row.id}/download`);
     },
     { params: idParam },
   )
@@ -363,14 +363,13 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
       const selected = selectAdminDownloads(db, query.ids, query.tracks, query.track);
-      const charts = selected.rows.map((row) => ({ ...row, title: row.file_name, storage_path: row.storage_path }));
-      return chartZip(db, charts, [], "submissions.zip", requireDownloadToken(query.download_token ?? null));
+      return adminBatchDownload(db, selected.rows, requireDownloadToken(query.download_token ?? null));
     },
     { query: t.Object({ ids: t.Optional(t.String()), tracks: t.Optional(t.String()), track: t.Optional(t.String()), download_token: t.Optional(t.String()) }) },
   )
   .get(
     "/api/v1/admin/submissions/download-metadata",
-    ({ request, query }) => {
+    async ({ request, query }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
       const selected = selectAdminDownloads(db, query.ids, query.tracks, query.track);
@@ -378,11 +377,7 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       if (selected.selectedIds) params.set("ids", selected.selectedIds.join(","));
       if (selected.selectedTracks) params.set("tracks", selected.selectedTracks.join(","));
       const queryText = params.toString();
-      return {
-        download_url: `/api/v1/admin/submissions/download.zip${queryText ? `?${queryText}` : ""}`,
-        file_name: "submissions.zip",
-        file_size: 0,
-      };
+      return adminBatchMetadata(db, selected.rows, `/api/v1/admin/submissions/download.zip${queryText ? `?${queryText}` : ""}`);
     },
     { query: t.Object({ ids: t.Optional(t.String()), tracks: t.Optional(t.String()), track: t.Optional(t.String()) }) },
   )
@@ -399,12 +394,12 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
   )
   .get(
     "/api/v1/admin/submissions/:id/download-metadata",
-    ({ request, params }) => {
+    async ({ request, params }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
       const row = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
       if (!row) throw new ApiError(404, "投稿不存在");
-      return { download_url: `/api/v1/admin/submissions/${row.id}/download`, file_name: zipDownloadName(String(row.file_name)), file_size: Number(row.file_size ?? 0) };
+      return submissionDownloadMetadata(row, `/api/v1/admin/submissions/${row.id}/download`);
     },
     { params: idParam },
   )

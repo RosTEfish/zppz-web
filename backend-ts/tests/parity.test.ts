@@ -54,24 +54,42 @@ function pngCover(): Buffer {
   );
 }
 
-function zipMembers(bytes: Buffer): Array<{ name: string; externalAttr: number }> {
-  const members: Array<{ name: string; externalAttr: number }> = [];
-  let offset = 0;
-  while (offset + 46 <= bytes.length) {
-    if (bytes.readUInt32LE(offset) !== 0x02014b50) {
-      offset += 1;
-      continue;
+function zipMembers(bytes: Buffer): Array<{ name: string; externalAttr: number; flag: number; extraLen: number }> {
+  const members: Array<{ name: string; externalAttr: number; flag: number; extraLen: number }> = [];
+  let eocd = -1;
+  for (let offset = bytes.length - 22; offset >= 0; offset -= 1) {
+    if (bytes.readUInt32LE(offset) === 0x06054b50) {
+      eocd = offset;
+      break;
     }
+  }
+  if (eocd < 0) return members;
+  const count = bytes.readUInt16LE(eocd + 10);
+  let offset = bytes.readUInt32LE(eocd + 16);
+  for (let index = 0; index < count && offset + 46 <= bytes.length; index += 1) {
+    if (bytes.readUInt32LE(offset) !== 0x02014b50) break;
     const nameLen = bytes.readUInt16LE(offset + 28);
     const extraLen = bytes.readUInt16LE(offset + 30);
     const commentLen = bytes.readUInt16LE(offset + 32);
     members.push({
       name: bytes.subarray(offset + 46, offset + 46 + nameLen).toString("utf8"),
       externalAttr: bytes.readUInt32LE(offset + 38),
+      flag: bytes.readUInt16LE(offset + 8),
+      extraLen,
     });
     offset += 46 + nameLen + extraLen + commentLen;
   }
   return members;
+}
+
+function localZipHeader(bytes: Buffer): { flag: number; extraLen: number; extra: Buffer } {
+  const nameLen = bytes.readUInt16LE(26);
+  const extraLen = bytes.readUInt16LE(28);
+  return {
+    flag: bytes.readUInt16LE(6),
+    extraLen,
+    extra: bytes.subarray(30 + nameLen, 30 + nameLen + extraLen),
+  };
 }
 
 async function uploadChart(app: ReturnType<typeof createApp>, db: ReturnType<typeof openDatabase>, cookie: string, title: string, fileName = "chart.zip") {
@@ -777,6 +795,7 @@ describe("python parity contracts", () => {
     expect(preflight.headers.get("access-control-allow-methods")).toBe("DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY");
     expect(preflight.headers.get("access-control-max-age")).toBe("600");
     expect(preflight.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(preflight.headers.get("vary")).toBe("Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network");
     expect(await preflight.text()).toBe("OK");
 
     const denied = await app.handle(
@@ -786,6 +805,7 @@ describe("python parity contracts", () => {
       }),
     );
     expect(denied.status).toBe(400);
+    expect(denied.headers.get("vary")).toBe("Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network");
     expect(await denied.text()).toBe("Disallowed CORS origin");
 
     const options = await app.handle(new Request("http://localhost/health", { method: "OPTIONS" }));
@@ -793,6 +813,21 @@ describe("python parity contracts", () => {
     expect(options.headers.get("allow")).toBe("GET");
     expect(options.headers.get("content-type")).toBe("application/json");
     expect(await options.json()).toEqual({ detail: "Method Not Allowed" });
+
+    const optionsWithOrigin = await app.handle(new Request("http://localhost/health", { method: "OPTIONS", headers: { origin: allowed } }));
+    expect(optionsWithOrigin.status).toBe(405);
+    expect(optionsWithOrigin.headers.get("allow")).toBe("GET");
+    expect(optionsWithOrigin.headers.get("access-control-allow-origin")).toBe(allowed);
+    expect(optionsWithOrigin.headers.get("access-control-allow-credentials")).toBe("true");
+
+    const loginOptions = await app.handle(new Request("http://localhost/api/v1/auth/login", { method: "OPTIONS" }));
+    expect(loginOptions.status).toBe(405);
+    expect(loginOptions.headers.get("allow")).toBe("POST");
+
+    const deniedSimple = await app.handle(new Request("http://localhost/health", { headers: { origin: "http://evil.example" } }));
+    expect(deniedSimple.status).toBe(200);
+    expect(deniedSimple.headers.get("access-control-allow-origin")).toBeNull();
+    expect(deniedSimple.headers.get("access-control-allow-credentials")).toBe("true");
   });
 
   test("submission file downloads include Starlette validators", async () => {
@@ -817,5 +852,164 @@ describe("python parity contracts", () => {
     );
     expect(ranged.status).toBe(206);
     expect((await ranged.arrayBuffer()).byteLength).toBe(10);
+  });
+
+  test("submission and admin download metadata use the generated zip size", async () => {
+    const { app, db } = await withApp();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "meta-user", qq_id: "10008", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "Meta");
+    const download = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/download`, { headers: { cookie } }));
+    const bytes = Buffer.from(await download.arrayBuffer());
+    const meta = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/download-metadata`, { headers: { cookie } }));
+    expect(await meta.json()).toEqual({
+      download_url: `/api/v1/submissions/${submission.id}/download`,
+      file_name: "chart.zip",
+      file_size: bytes.length,
+      files: [],
+    });
+
+    const adminCookie = await login(app, "admin", "change-me-please");
+    const managerMeta = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/download-metadata`, { headers: { cookie: adminCookie } }));
+    expect(await managerMeta.json()).toEqual({
+      download_url: `/api/v1/submissions/${submission.id}/download`,
+      file_name: "chart.zip",
+      file_size: bytes.length,
+      files: [],
+    });
+    const adminMeta = await app.handle(new Request(`http://localhost/api/v1/admin/submissions/${submission.id}/download-metadata`, { headers: { cookie: adminCookie } }));
+    expect(await adminMeta.json()).toEqual({
+      download_url: `/api/v1/admin/submissions/${submission.id}/download`,
+      file_name: "chart.zip",
+      file_size: bytes.length,
+      files: [],
+    });
+    const batch = await app.handle(new Request(`http://localhost/api/v1/admin/submissions/download.zip?ids=${submission.id}`, { headers: { cookie: adminCookie } }));
+    const batchBytes = Buffer.from(await batch.arrayBuffer());
+    const batchMeta = await app.handle(new Request(`http://localhost/api/v1/admin/submissions/download-metadata?ids=${submission.id}`, { headers: { cookie: adminCookie } }));
+    expect(await batchMeta.json()).toEqual({
+      download_url: `/api/v1/admin/submissions/download.zip?ids=${submission.id}`,
+      file_name: "submissions.zip",
+      file_size: batchBytes.length,
+      files: [],
+    });
+  });
+
+  test("file downloads match Starlette multi-range, malformed range, and HEAD", async () => {
+    const { app, db } = await withApp();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "range-user", qq_id: "10009", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "Range");
+    const downloadUrl = `http://localhost/api/v1/submissions/${submission.id}/download`;
+    const download = await app.handle(new Request(downloadUrl, { headers: { cookie } }));
+    const size = (await download.arrayBuffer()).byteLength;
+
+    const multi = await app.handle(new Request(downloadUrl, { headers: { cookie, range: "bytes=0-9,20-29" } }));
+    expect(multi.status).toBe(206);
+    expect(multi.headers.get("content-type")).toMatch(/^multipart\/byteranges; boundary=/);
+    const multiBody = Buffer.from(await multi.arrayBuffer()).toString("latin1");
+    expect(multiBody).toContain("Content-Range: bytes 0-9/");
+    expect(multiBody).toContain("Content-Range: bytes 20-29/");
+
+    const malformed = await app.handle(new Request(downloadUrl, { headers: { cookie, range: "bytes=abc" } }));
+    expect(malformed.status).toBe(400);
+    expect(malformed.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await malformed.text()).toBe("Range header: range must be requested");
+
+    const beyond = await app.handle(new Request(downloadUrl, { headers: { cookie, range: `bytes=${size}-` } }));
+    expect(beyond.status).toBe(416);
+    expect(beyond.headers.get("content-range")).toBe(`bytes */${size}`);
+    expect(beyond.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+
+    const head = await app.handle(new Request(downloadUrl, { method: "HEAD", headers: { cookie } }));
+    expect(head.status).toBe(405);
+    expect(head.headers.get("allow")).toBe("GET");
+    expect(head.headers.get("content-type")).toBe("application/json");
+
+    await setPhase(db, "guess");
+    const chart = db.query("SELECT id FROM guess_charts WHERE source_submission_id = ?").get(submission.id) as { id: number };
+    const guessHead = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/${chart.id}/download`, { method: "HEAD" }));
+    expect(guessHead.status).toBe(405);
+    expect(guessHead.headers.get("allow")).toBe("GET");
+    const guessMulti = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/${chart.id}/download`, { headers: { range: "bytes=0-9,20-29" } }));
+    expect(guessMulti.status).toBe(206);
+    expect(guessMulti.headers.get("content-type")).toMatch(/^multipart\/byteranges; boundary=/);
+
+    const adminCookie = await login(app, "admin", "change-me-please");
+    const adminUrl = `http://localhost/api/v1/admin/submissions/${submission.id}/download`;
+    const adminMulti = await app.handle(new Request(adminUrl, { headers: { cookie: adminCookie, range: "bytes=0-9,20-29" } }));
+    expect(adminMulti.status).toBe(206);
+    expect(adminMulti.headers.get("content-type")).toMatch(/^multipart\/byteranges; boundary=/);
+    const adminHead = await app.handle(new Request(adminUrl, { method: "HEAD", headers: { cookie: adminCookie } }));
+    expect(adminHead.status).toBe(405);
+    expect(adminHead.headers.get("allow")).toBe("GET");
+    const batchHead = await app.handle(new Request("http://localhost/api/v1/admin/submissions/download.zip", { method: "HEAD", headers: { cookie: adminCookie } }));
+    expect(batchHead.status).toBe(405);
+    expect(batchHead.headers.get("allow")).toBe("DELETE");
+    const guessBatchRange = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}`, { headers: { range: "bytes=0-9" } }));
+    expect(guessBatchRange.status).toBe(200);
+    expect(guessBatchRange.headers.get("accept-ranges")).toBeNull();
+
+    const rulesDir = `${getSettings().assetsDir}/rules`;
+    mkdirSync(rulesDir, { recursive: true });
+    writeFileSync(`${rulesDir}/规则.pdf`, Buffer.from("%PDF-1.4 rule"));
+    const rule = await app.handle(new Request("http://localhost/api/v1/assets/rule/download"));
+    expect(rule.status).toBe(200);
+    expect(rule.headers.get("content-disposition")).toBe("attachment; filename*=utf-8''%E8%A7%84%E5%88%99.pdf");
+    const ruleMulti = await app.handle(new Request("http://localhost/api/v1/assets/rule/download", { headers: { range: "bytes=0-3,5-8" } }));
+    expect(ruleMulti.status).toBe(206);
+    expect(ruleMulti.headers.get("content-type")).toMatch(/^multipart\/byteranges; boundary=/);
+    const ruleHead = await app.handle(new Request("http://localhost/api/v1/assets/rule/download", { method: "HEAD" }));
+    expect(ruleHead.status).toBe(405);
+    expect(ruleHead.headers.get("allow")).toBe("GET");
+
+    const banlistDir = `${getSettings().assetsDir}/banlists`;
+    mkdirSync(banlistDir, { recursive: true });
+    writeFileSync(`${banlistDir}/名单.xlsx`, Buffer.from("xlsx"));
+    const banlist = await app.handle(new Request("http://localhost/api/v1/assets/banlist/download"));
+    expect(banlist.status).toBe(200);
+    expect(banlist.headers.get("content-type")).toBe("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    expect(banlist.headers.get("content-disposition")).toBe("attachment; filename*=utf-8''%E5%90%8D%E5%8D%95.xlsx");
+    const banlistMulti = await app.handle(new Request("http://localhost/api/v1/assets/banlist/download", { headers: { range: "bytes=0-1,2-3" } }));
+    expect(banlistMulti.status).toBe(206);
+  });
+
+  test("guess batch outer zip matches zipstream flags and omits the unicode path extra field", async () => {
+    const { app, db } = await withApp();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "batch-user", qq_id: "10010", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "Valid");
+    await setPhase(db, "guess");
+    const chart = db.query("SELECT id FROM guess_charts WHERE source_submission_id = ?").get(submission.id) as { id: number };
+    const batch = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}`));
+    expect(batch.status).toBe(200);
+    const bytes = Buffer.from(await batch.arrayBuffer());
+    const local = localZipHeader(bytes);
+    expect(local.flag).toBe(2056);
+    expect(local.extraLen).toBe(0);
+    expect(local.extra.includes(Buffer.from([0x75, 0x70]))).toBe(false);
+    const member = zipMembers(bytes)[0];
+    expect(member?.flag).toBe(2056);
+    expect(member?.extraLen).toBe(0);
+    const meta = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download-metadata?ids=${chart.id}`));
+    expect(await meta.json()).toMatchObject({ file_name: "guess-charts.zip", file_size: bytes.length, files: [] });
   });
 });

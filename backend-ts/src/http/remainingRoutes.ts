@@ -19,7 +19,7 @@ import { eventStreamResponse } from "../modules/realtime/stream.ts";
 import { enqueueUploadJob, serializeProcessingJob } from "../modules/submissions/processing.ts";
 import { completeLegacyUpload, formFlag } from "../modules/submissions/legacyUpload.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { buildZip, fileDownloadResponse, parseCsvIds, requireDownloadToken, zipResponse } from "./zipHelpers.ts";
+import { buildZip, fileDownloadDisposition, fileDownloadResponse, parseCsvIds, requireDownloadToken, zipResponse } from "./zipHelpers.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { parseLocalAssetToken } from "../modules/preview/tokens.ts";
@@ -82,7 +82,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .get("/api/v1/assets/rule/download", () => {
     const file = latestFile("rules", new Set([".pdf"]));
     if (!file) throw new ApiError(404, "暂无规则文件");
-    return fileResponse(file, { "cache-control": "no-cache", "content-encoding": "identity", "content-disposition": `attachment; filename="${basename(file)}"` }, "application/pdf");
+    return fileResponse(file, { "cache-control": "no-cache", "content-encoding": "identity", "content-disposition": fileDownloadDisposition(basename(file)) }, "application/pdf");
   })
   .get("/api/v1/assets/rule/view", () => {
     const file = latestFile("rules", new Set([".pdf"]));
@@ -96,7 +96,13 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .get("/api/v1/assets/banlist/download", () => {
     const file = latestFile("banlists", new Set([".xlsx", ".xls", ".csv"]));
     if (!file) throw new ApiError(404, "暂无 banlist 文件");
-    return fileResponse(file, { "cache-control": "public, max-age=300", "content-encoding": "identity", "content-disposition": `attachment; filename="${basename(file)}"` });
+    const suffix = basename(file).toLowerCase();
+    const mediaType = suffix.endsWith(".xlsx")
+      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      : suffix.endsWith(".xls")
+        ? "application/vnd.ms-excel"
+        : "text/csv";
+    return fileResponse(file, { "cache-control": "public, max-age=300", "content-encoding": "identity", "content-disposition": fileDownloadDisposition(basename(file)) }, mediaType);
   })
   .get("/api/v1/assets/backgrounds/:file_name", ({ params }) => {
     const file = resolve(getSettings().assetsDir, "backgrounds", basename(params.file_name));
@@ -848,8 +854,8 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     async ({ request, params }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const row = db.query("SELECT * FROM submissions WHERE id = ? AND user_id = ?").get(Number(params.id), user.id) as Record<string, unknown> | null;
-      if (!row) throw new ApiError(404, "投稿不存在");
+      const row = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
+      if (!row || (Number(row.user_id) !== user.id && !hasAdminAccess(user) && !hasRole(user, "pool_editor"))) throw new ApiError(404, "投稿不存在");
       if (isExtractedStorage(String(row.storage_path))) {
         const manifest = await loadManifest(String(row.storage_path));
         const materialized = await materializedMembers(manifest);

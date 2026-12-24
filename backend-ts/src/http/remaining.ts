@@ -1,13 +1,11 @@
-import { readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { basename } from "node:path";
 import { formatNaiveJson } from "../core/time.ts";
 import { getSettings } from "../core/config.ts";
 import { ApiError } from "../core/errors.ts";
 import { getDb } from "../db/client.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { buildZip, safeDownloadName, zipResponse } from "../modules/storage/downloads.ts";
-import { buildChartZip, isExtractedStorage, loadManifest, materializedMembers, zipDownloadName } from "../modules/storage/chartStorage.ts";
-import { buildPublicPackage } from "../modules/guessGame/importer.ts";
+import { buildStreamingZip, safeDownloadName, zipResponse } from "../modules/storage/downloads.ts";
+import { buildChartZip, isExtractedStorage, needsGeneratedOriginalZip, zipDownloadName } from "../modules/storage/chartStorage.ts";
 
 export function loveBucket(level: string, override?: unknown): "below_14" | "at_least_14" {
   if (override === "below_14" || override === "at_least_14") return override;
@@ -198,7 +196,7 @@ async function namedChartEntries(
   style: "original" | "public",
   missingLabel: string,
 ) {
-  const entries: Array<{ name: string; data: Buffer; stored: boolean }> = [];
+  const entries: Array<{ name: string; data: Buffer; stored: boolean; unixPermissions?: number }> = [];
   const used = new Set<string>();
   const skipped = missing.map((id) => (style === "public" ? `谱面 ID ${id} 不存在` : `谱面 ID ${id} 不存在或未归档`));
   for (const chart of charts) {
@@ -217,10 +215,10 @@ async function namedChartEntries(
       counter += 1;
     }
     used.add(name.toLowerCase());
-    entries.push({ name, data: await buildChartZip(source.storagePath, style), stored: true });
+    entries.push({ name, data: await buildChartZip(source.storagePath, style), stored: true, unixPermissions: 0o100644 });
   }
   if (!entries.length) throw new ApiError(404, missingLabel);
-  if (skipped.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(skipped.join("\n")), stored: false });
+  if (skipped.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(skipped.join("\n")), stored: true, unixPermissions: 0o600 });
   return entries;
 }
 
@@ -231,12 +229,12 @@ export async function guessBatchDownload(
   downloadToken?: string | null,
 ) {
   const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
-  return zipResponse(await buildZip(entries), "guess-charts.zip", downloadToken);
+  return zipResponse(await buildStreamingZip(entries), "guess-charts.zip", downloadToken);
 }
 
 export async function guessBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
   const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
-  const bytes = await buildZip(entries);
+  const bytes = await buildStreamingZip(entries);
   return {
     download_url: `/api/v1/guess-game/charts/download.zip?ids=${ids.join(",")}`,
     file_name: "guess-charts.zip",
@@ -252,12 +250,12 @@ export async function archiveBatchDownload(
   downloadToken?: string | null,
 ) {
   const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
-  return zipResponse(await buildZip(entries), "archive-charts.zip", downloadToken);
+  return zipResponse(await buildStreamingZip(entries), "archive-charts.zip", downloadToken);
 }
 
 export async function archiveBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
   const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
-  const bytes = await buildZip(entries);
+  const bytes = await buildStreamingZip(entries);
   return {
     download_url: `/api/v1/guess-archive/charts/download.zip?ids=${ids.join(",")}`,
     file_name: "archive-charts.zip",
@@ -266,34 +264,69 @@ export async function archiveBatchMetadata(db: ReturnType<typeof getDb>, charts:
   };
 }
 
-export async function chartZip(
-  db: ReturnType<typeof getDb>,
-  charts: Array<Record<string, unknown>>,
-  missing: number[],
-  fileName: string,
-  downloadToken?: string | null,
-  disposition: "stream" | "file" = "stream",
-) {
-  const entries = [];
-  for (const chart of charts) {
-    const storage = String(chart.storage_path || "");
-    if (isExtractedStorage(storage)) {
-      const manifest = await loadManifest(storage);
-      const materialized = await materializedMembers(manifest);
-      const files: Record<string, string> = {};
-      for (const [output, member] of manifest.publicFiles) if (materialized.files[member]) files[output] = materialized.files[member]!;
-      const tmp = resolve(getSettings().dataDir, "tmp", `${chart.id}.zip`);
-      await buildPublicPackage(tmp, files);
-      entries.push({ name: `${chart.id}-${chart.title}.zip`.replace(/[\\/:*?"<>|]/g, "_"), data: readFileSync(tmp), stored: true });
-      materialized.cleanup();
-    } else if (storage) {
-      try {
-        entries.push({ name: `${chart.id}.zip`, data: await getObjectStore().getBytes(storage), stored: true });
-      } catch {
-        missing.push(Number(chart.id));
-      }
+export async function submissionDownloadMetadata(row: Record<string, unknown>, downloadUrl: string) {
+  const storagePath = String(row.storage_path || "");
+  const fileName = String(row.file_name || "chart.zip");
+  if (needsGeneratedOriginalZip(storagePath, fileName)) {
+    try {
+      const bytes = await buildChartZip(storagePath, "original");
+      return { download_url: downloadUrl, file_name: zipDownloadName(fileName), file_size: bytes.length, files: [] };
+    } catch {
+      throw new ApiError(404, "投稿文件不存在");
     }
   }
-  if (missing.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(`缺少谱面：${missing.join(", ")}`), stored: false });
-  return zipResponse(await buildZip(entries), fileName, downloadToken, disposition);
+  try {
+    const info = await getObjectStore().head(storagePath);
+    return { download_url: downloadUrl, file_name: fileName, file_size: info.size, files: [] };
+  } catch {
+    throw new ApiError(404, "投稿文件不存在");
+  }
+}
+
+async function adminSubmissionEntries(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>) {
+  const entries: Array<{ name: string; data: Buffer; stored: boolean; unixPermissions?: number }> = [];
+  const missing: Array<Record<string, unknown>> = [];
+  const used = new Set<string>();
+  for (const row of rows) {
+    const storage = String(row.storage_path || "");
+    const generated = needsGeneratedOriginalZip(storage, String(row.file_name || ""));
+    let data: Buffer;
+    try {
+      data = generated ? await buildChartZip(storage, "original") : await getObjectStore().getBytes(storage);
+    } catch {
+      missing.push(row);
+      continue;
+    }
+    const user = db.query("SELECT user_code FROM users WHERE id = ?").get(row.user_id as number) as { user_code: string } | null;
+    const song = row.source_song_id == null ? null : (db.query("SELECT song_name FROM songs WHERE id = ?").get(row.source_song_id as number) as { song_name: string } | null);
+    const downloadName = generated ? zipDownloadName(String(row.file_name || "chart.zip")) : String(row.file_name || "chart.zip");
+    const base = safeDownloadName(
+      `${row.track}_${user?.user_code ?? row.user_id}_${song?.song_name ?? "未关联曲目"}_${row.id}_${downloadName}`,
+      `submission_${row.id}.zip`,
+    );
+    let name = base;
+    let counter = 2;
+    while (used.has(name.toLowerCase())) {
+      const dot = base.lastIndexOf(".");
+      name = `${dot >= 0 ? base.slice(0, dot) : base}_${counter}${dot >= 0 ? base.slice(dot) : ""}`;
+      counter += 1;
+    }
+    used.add(name.toLowerCase());
+    entries.push({ name, data, stored: true, unixPermissions: 0o100644 });
+  }
+  if (!entries.length) throw new ApiError(404, "所选投稿文件均不存在");
+  if (missing.length) {
+    const report = `以下投稿文件不存在：\n${missing.map((row) => `- ID ${row.id}: ${row.file_name}`).join("\n")}`;
+    entries.push({ name: "_下载报告.txt", data: Buffer.from(report), stored: true, unixPermissions: 0o600 });
+  }
+  return entries;
+}
+
+export async function adminBatchDownload(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>, downloadToken?: string | null) {
+  return zipResponse(await buildStreamingZip(await adminSubmissionEntries(db, rows)), "submissions.zip", downloadToken);
+}
+
+export async function adminBatchMetadata(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>, downloadUrl: string) {
+  const bytes = await buildStreamingZip(await adminSubmissionEntries(db, rows));
+  return { download_url: downloadUrl, file_name: "submissions.zip", file_size: bytes.length, files: [] };
 }

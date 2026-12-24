@@ -186,22 +186,40 @@ function fileResponse(path: string, headers: Record<string, string>, mediaType?:
 const CORS_METHODS = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY";
 let registeredRoutes: Array<{ method: string; path: string }> = [];
 
-function allowedMethods(path: string): string {
+function routeMatches(routePath: string, path: string): boolean {
   const requestParts = path.split("/");
-  const methods = new Set<string>();
+  const routeParts = routePath.split("/");
+  const wildcard = routePath.endsWith("/*") || routePath === "/*";
+  if (path.startsWith("/api/") && wildcard) return false;
+  if (!wildcard && routeParts.length !== requestParts.length) return false;
+  return routeParts.every((part, index) => {
+    if (part === "*") return true;
+    if (part.startsWith(":")) return Boolean(requestParts[index]);
+    return part === requestParts[index];
+  });
+}
+
+function allowedMethods(path: string): string {
   for (const route of registeredRoutes) {
-    if (route.method === "OPTIONS") continue;
-    const routeParts = route.path.split("/");
-    const wildcard = route.path.endsWith("/*");
-    if (!wildcard && routeParts.length !== requestParts.length) continue;
-    const matched = routeParts.every((part, index) => {
-      if (part === "*") return true;
-      if (part.startsWith(":")) return Boolean(requestParts[index]);
-      return part === requestParts[index];
-    });
-    if (matched) methods.add(route.method);
+    if (route.method === "OPTIONS" || route.method === "HEAD") continue;
+    if (routeMatches(route.path, path)) return route.method;
   }
-  return [...methods].sort().join(", ") || "GET";
+  return "GET";
+}
+
+function applySimpleCors(headers: Headers, origin: string | null, origins: string[]): void {
+  if (!origin) return;
+  headers.set("access-control-allow-credentials", "true");
+  if (origins.includes(origin)) headers.set("access-control-allow-origin", origin);
+}
+
+function methodNotAllowed(request: Request, origins: string[]): Response {
+  const headers = new Headers({
+    "content-type": "application/json",
+    allow: allowedMethods(new URL(request.url).pathname),
+  });
+  applySimpleCors(headers, request.headers.get("origin"), origins);
+  return new Response(JSON.stringify(errorBody("Method Not Allowed")), { status: 405, headers });
 }
 
 function corsPreflight(request: Request, origins: string[]): Response | null {
@@ -213,6 +231,7 @@ function corsPreflight(request: Request, origins: string[]): Response | null {
     "access-control-max-age": "600",
     "access-control-allow-credentials": "true",
     "content-type": "text/plain; charset=utf-8",
+    vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network",
   };
   const requestedHeaders = request.headers.get("access-control-request-headers");
   if (requestedHeaders) headers["access-control-allow-headers"] = requestedHeaders;
@@ -285,10 +304,9 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         if (ranged) return ranged;
       }
       const origin = request.headers.get("origin");
-      if (origin && settings.corsOrigins.includes(origin) && current instanceof Response && !current.headers.get("access-control-allow-origin")) {
+      if (origin && current instanceof Response && !current.headers.get("access-control-allow-credentials")) {
         const headers = new Headers(current.headers);
-        headers.set("access-control-allow-origin", origin);
-        headers.set("access-control-allow-credentials", "true");
+        applySimpleCors(headers, origin, settings.corsOrigins);
         current = new Response(current.body, { status: current.status, headers });
       }
       const accept = request.headers.get("accept-encoding") ?? "";
@@ -332,16 +350,14 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       }
       const preflight = corsPreflight(request, settings.corsOrigins);
       if (preflight) return preflight;
-      if (request.method === "OPTIONS") {
-        return new Response(JSON.stringify(errorBody("Method Not Allowed")), {
-          status: 405,
-          headers: { "content-type": "application/json", allow: allowedMethods(new URL(request.url).pathname) },
-        });
+      if (request.method === "OPTIONS") return methodNotAllowed(request, settings.corsOrigins);
+      if (request.method === "HEAD" && !new URL(request.url).pathname.startsWith("/assets/")) {
+        return methodNotAllowed(request, settings.corsOrigins);
       }
       const origin = request.headers.get("origin");
-      if (origin && settings.corsOrigins.includes(origin)) {
-        set.headers["access-control-allow-origin"] = origin;
+      if (origin) {
         set.headers["access-control-allow-credentials"] = "true";
+        if (settings.corsOrigins.includes(origin)) set.headers["access-control-allow-origin"] = origin;
       }
     })
     .get("/health", () => ({ status: "ok" }))

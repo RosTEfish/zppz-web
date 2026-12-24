@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import JSZip from "jszip";
+import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js";
 import { ApiError } from "../../core/errors.ts";
 import { getSettings } from "../../core/config.ts";
 
@@ -99,6 +100,29 @@ export async function buildZip(entries: ZipEntry[]): Promise<Buffer> {
   return Buffer.from(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", platform: "UNIX" }));
 }
 
+/** Outer batch archives follow zipstream: data descriptors, UTF-8 names, no Unicode path extra field. */
+export async function buildStreamingZip(entries: ZipEntry[]): Promise<Buffer> {
+  const writer = new ZipWriter(new Uint8ArrayWriter(), {
+    dataDescriptor: true,
+    extendedTimestamp: false,
+    versionMadeBy: 0x0314,
+  });
+  const stamp = new Date();
+  for (const entry of entries) {
+    const stored = entry.stored !== false;
+    await writer.add(entry.name, new Uint8ArrayReader(entry.data), {
+      level: stored ? 0 : undefined,
+      dataDescriptor: true,
+      extendedTimestamp: false,
+      unixMode: entry.unixPermissions ?? 0o100644,
+      version: 20,
+      versionMadeBy: 0x0314,
+      lastModDate: stamp,
+    });
+  }
+  return Buffer.from(await writer.close());
+}
+
 export function fileStatHeaders(path: string): Record<string, string> {
   const stat = statSync(path);
   const mtime = stat.mtimeMs / 1000;
@@ -166,47 +190,77 @@ export async function rangedFileResponse(request: Request, response: Response): 
   const ifRange = request.headers.get("if-range");
   if (ifRange && ifRange !== response.headers.get("etag") && ifRange !== response.headers.get("last-modified")) return null;
   const bytes = Buffer.from(await response.arrayBuffer());
-  const parsed = parseByteRange(header, bytes.length);
-  if (parsed === "malformed") {
-    return new Response("Only support bytes range", { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
-  }
+  const parsed = parseByteRanges(header, bytes.length);
   if (parsed === "unsatisfiable") {
-    return new Response(null, { status: 416, headers: { "content-range": `bytes */${bytes.length}` } });
+    return new Response(null, { status: 416, headers: { "content-range": `bytes */${bytes.length}`, "content-type": "text/plain; charset=utf-8" } });
   }
-  if (!parsed) return new Response(bytes, { status: 200, headers: response.headers });
-  const slice = bytes.subarray(parsed.start, parsed.end);
+  if (typeof parsed === "string") {
+    return new Response(parsed, { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
+  }
+  if (!parsed.length) return new Response(bytes, { status: 200, headers: response.headers });
+  if (parsed.length === 1) {
+    const range = parsed[0]!;
+    const slice = bytes.subarray(range.start, range.end);
+    const headers = new Headers(response.headers);
+    headers.set("content-range", `bytes ${range.start}-${range.end - 1}/${bytes.length}`);
+    headers.set("content-length", String(slice.length));
+    return new Response(slice, { status: 206, headers });
+  }
+  const boundary = randomBytes(13).toString("hex");
+  const contentType = response.headers.get("content-type") ?? "application/octet-stream";
+  const parts: Buffer[] = [];
+  for (const range of parsed) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Type: ${contentType}\r\nContent-Range: bytes ${range.start}-${range.end - 1}/${bytes.length}\r\n\r\n`,
+        "latin1",
+      ),
+    );
+    parts.push(bytes.subarray(range.start, range.end));
+    parts.push(Buffer.from("\r\n"));
+  }
+  parts.push(Buffer.from(`--${boundary}--`, "latin1"));
+  const body = Buffer.concat(parts);
   const headers = new Headers(response.headers);
-  headers.set("content-range", `bytes ${parsed.start}-${parsed.end - 1}/${bytes.length}`);
-  headers.set("content-length", String(slice.length));
-  return new Response(request.method === "HEAD" ? null : slice, { status: 206, headers });
+  headers.set("content-type", `multipart/byteranges; boundary=${boundary}`);
+  headers.set("content-length", String(body.length));
+  return new Response(body, { status: 206, headers });
 }
 
-function parseByteRange(header: string, size: number): { start: number; end: number } | "malformed" | "unsatisfiable" | null {
-  const split = header.split("=", 2);
-  if (split.length !== 2) return "malformed";
-  if (split[0]!.trim().toLowerCase() !== "bytes") return "malformed";
-  const parts = split[1]!.split(",").map((item) => item.trim()).filter(Boolean);
-  if (!parts.length) return "malformed";
-  if (parts.length > 1) return null;
-  const part = parts[0]!;
-  const match = /^(\d*)-(\d*)$/.exec(part);
-  if (!match) return "malformed";
-  const startText = match[1] ?? "";
-  const endText = match[2] ?? "";
-  if (!startText && !endText) return "malformed";
-  let start: number;
-  let end: number;
-  if (!startText) {
-    const suffix = Number(endText);
-    if (!Number.isInteger(suffix) || suffix <= 0) return "malformed";
-    start = Math.max(size - suffix, 0);
-    end = size;
-  } else {
-    start = Number(startText);
-    end = endText ? Number(endText) + 1 : size;
-    if (!Number.isInteger(start) || !Number.isInteger(end)) return "malformed";
+function parseByteRanges(header: string, size: number): Array<{ start: number; end: number }> | string | "unsatisfiable" {
+  const splitAt = header.indexOf("=");
+  if (splitAt < 0) return "Malformed range header.";
+  const units = header.slice(0, splitAt).trim().toLowerCase();
+  const rangeText = header.slice(splitAt + 1);
+  if (units !== "bytes") return "Only support bytes range";
+  if (rangeText.split(",").length > 100) return [];
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const raw of rangeText.split(",")) {
+    const part = raw.trim();
+    if (!part || part === "-" || !part.includes("-")) continue;
+    const dash = part.indexOf("-");
+    const startText = part.slice(0, dash).trim();
+    const endText = part.slice(dash + 1).trim();
+    try {
+      const start = startText ? Number.parseInt(startText, 10) : Math.max(size - Number.parseInt(endText, 10), 0);
+      const end = startText && endText && Number.parseInt(endText, 10) < size ? Number.parseInt(endText, 10) + 1 : size;
+      if (!Number.isInteger(start) || !Number.isInteger(end) || (startText && Number.isNaN(Number(startText))) || (endText && Number.isNaN(Number(endText)))) continue;
+      if ((startText && !/^[+-]?\d+$/.test(startText)) || (endText && !/^[+-]?\d+$/.test(endText))) continue;
+      ranges.push({ start, end });
+    } catch {
+      continue;
+    }
   }
-  if (start >= size) return "unsatisfiable";
-  if (start >= end) return "malformed";
-  return { start, end: Math.min(end, size) };
+  if (!ranges.length) return "Range header: range must be requested";
+  if (ranges.some((range) => !(range.start >= 0 && range.start < size))) return "unsatisfiable";
+  if (ranges.some((range) => range.start >= range.end)) return "Range header: start must be less than end";
+  if (ranges.length === 1) return ranges;
+  ranges.sort((left, right) => left.start - right.start || left.end - right.end);
+  const merged = [ranges[0]!];
+  for (const range of ranges.slice(1)) {
+    const last = merged[merged.length - 1]!;
+    if (range.start <= last.end) last.end = Math.max(last.end, range.end);
+    else merged.push(range);
+  }
+  return merged;
 }
