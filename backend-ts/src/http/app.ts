@@ -199,10 +199,15 @@ function routeMatches(routePath: string, path: string): boolean {
   });
 }
 
+function pathHasKnownRoute(path: string): boolean {
+  return registeredRoutes.some((route) => route.path === "/*" || routeMatches(route.path, path));
+}
+
 function allowedMethods(path: string): string {
+  if (path === "/assets" || path.startsWith("/assets/")) return "GET, HEAD";
   for (const route of registeredRoutes) {
     if (route.method === "OPTIONS" || route.method === "HEAD") continue;
-    if (routeMatches(route.path, path)) return route.method;
+    if (route.path === "/*" || routeMatches(route.path, path)) return route.method;
   }
   return "GET";
 }
@@ -266,29 +271,28 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
 
   const app = new Elysia()
     .onError(async ({ error, code, set, request }) => {
+      const fail = (status: number, detail: unknown, extra?: Record<string, string>) => {
+        set.status = status;
+        const headers = new Headers({ "content-type": "application/json", ...extra });
+        applySimpleCors(headers, request.headers.get("origin"), settings.corsOrigins);
+        return new Response(JSON.stringify(errorBody(detail)), { status, headers });
+      };
       if (error instanceof ApiError) {
-        set.status = error.status;
-        if (error.headers) {
-          for (const [key, value] of Object.entries(error.headers)) set.headers[key] = value;
-        }
-        return errorBody(error.detail);
+        return fail(error.status, error.detail, error.headers);
       }
       if (code === "VALIDATION" && error instanceof ValidationError) {
-        set.status = 422;
-        return errorBody(fastapiValidationDetail(error, request));
+        return fail(422, fastapiValidationDetail(error, request));
       }
       if (code === "PARSE") {
-        set.status = 422;
         const raw = rawJsonBodies.get(request) ?? "";
         const decoded = jsonDecodeError(raw);
-        return errorBody([{ type: "json_invalid", loc: ["body", decoded.pos], msg: "JSON decode error", input: {}, ctx: { error: decoded.message } }]);
+        return fail(422, [{ type: "json_invalid", loc: ["body", decoded.pos], msg: "JSON decode error", input: {}, ctx: { error: decoded.message } }]);
       }
       if (code === "NOT_FOUND") {
-        set.status = 404;
-        return errorBody("Not found");
+        if (pathHasKnownRoute(new URL(request.url).pathname)) return methodNotAllowed(request, settings.corsOrigins);
+        return fail(404, "Not found");
       }
-      set.status = 500;
-      return errorBody("Internal Server Error");
+      return fail(500, "Internal Server Error");
     })
     .mapResponse(({ response, set }) => {
       if (response instanceof Response) {

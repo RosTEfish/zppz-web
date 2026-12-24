@@ -6,6 +6,7 @@ import { hashPassword } from "../core/password.ts";
 import { hasAdminAccess, hasRole, isOwner, publicUserPayload, SONG_POOL_IDENTITIES, USER_IDENTITIES, userPayload } from "../core/roles.ts";
 import { ensureRoles, loadUserWithRoles, optionalUser, requireUser, setUserRoles } from "../core/session.ts";
 import { setSessionCookie } from "./cookies.ts";
+import { resetAllData } from "../modules/admin/reset.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { phaseSchedule } from "./helpers.ts";
 import { getSettings } from "../core/config.ts";
@@ -1177,15 +1178,13 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   )
   .post(
     "/api/v1/admin/reset",
-    ({ request, body, set }) => {
+    async ({ request, body, set }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
       if (body.confirmation !== "清除全部数据") throw new ApiError(400, "请输入准确的确认词：清除全部数据");
-      for (const table of ["guess_votes", "guess_comments", "guess_author_guesses", "guess_charts", "submissions", "draw_assignments", "songs", "swap_request_items", "swap_requests", "swap_rounds"]) {
-        db.query(`DELETE FROM ${table}`).run();
-      }
+      const result = await resetAllData(db);
       setSessionCookie(set, null);
-      return { message: "已清除全部数据" };
+      return result;
     },
     { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 100 }) }) },
   )

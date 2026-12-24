@@ -8,7 +8,7 @@ import { closeDb, openDatabase, setDb } from "../src/db/client.ts";
 import { prepareDatabase } from "../src/db/prepare.ts";
 import { createApp } from "../src/http/app.ts";
 import { resetLoginAttempts } from "../src/modules/auth/rateLimit.ts";
-import { buildZip } from "../src/modules/storage/downloads.ts";
+import { buildZip, zipResponse } from "../src/modules/storage/downloads.ts";
 import { mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { jsonDecodeOffset } from "../src/http/jsonOffset.ts";
 import { verifyPassword } from "../src/core/password.ts";
@@ -1160,5 +1160,146 @@ describe("python parity contracts", () => {
     const logout = await app.handle(new Request("http://localhost/api/v1/auth/logout", { method: "POST", headers: { cookie: loginCookie } }));
     const logoutCookie = logout.headers.get("set-cookie") ?? "";
     expect(logoutCookie).toMatch(/^zppz_session=""; expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; HttpOnly; Max-Age=0; Path=\/; SameSite=lax$/);
+  });
+
+  test("error responses send Vary Origin", async () => {
+    const { app, dir } = await withApp();
+    const unauthorized = await app.handle(new Request("http://localhost/api/v1/auth/me"));
+    expect(unauthorized.status).toBe(401);
+    expect(unauthorized.headers.get("vary")).toBe("Origin");
+
+    const wrongPassword = await app.handle(
+      new Request("http://localhost/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "admin", password: "wrong-password" }),
+      }),
+    );
+    expect(wrongPassword.status).toBe(401);
+    expect(wrongPassword.headers.get("vary")).toBe("Origin");
+
+    const invalidJson = await app.handle(
+      new Request("http://localhost/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{",
+      }),
+    );
+    expect(invalidJson.status).toBe(422);
+    expect(invalidJson.headers.get("vary")).toBe("Origin");
+
+    const missingField = await app.handle(
+      new Request("http://localhost/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+    expect(missingField.status).toBe(422);
+    expect(missingField.headers.get("vary")).toBe("Origin");
+
+    for (const name of readdirSync(join(dir, "assets", "rules"))) rmSync(join(dir, "assets", "rules", name));
+    for (const name of readdirSync(join(dir, "assets", "banlists"))) rmSync(join(dir, "assets", "banlists", name));
+    const missingRule = await app.handle(new Request("http://localhost/api/v1/assets/rule/download"));
+    expect(missingRule.status).toBe(404);
+    expect(missingRule.headers.get("vary")).toBe("Origin");
+    const missingBanlist = await app.handle(new Request("http://localhost/api/v1/assets/banlist/download"));
+    expect(missingBanlist.status).toBe(404);
+    expect(missingBanlist.headers.get("vary")).toBe("Origin");
+
+    const cookie = await login(app, "admin", "change-me-please");
+    const missingDownload = await app.handle(new Request("http://localhost/api/v1/submissions/999999/download", { headers: { cookie } }));
+    expect(missingDownload.status).toBe(404);
+    expect(missingDownload.headers.get("vary")).toBe("Origin");
+
+    const putHealth = await app.handle(new Request("http://localhost/health", { method: "PUT" }));
+    expect(putHealth.headers.get("vary")).toBe("Origin");
+
+    const gzipIndex = await app.handle(new Request("http://localhost/", { headers: { "accept-encoding": "gzip" } }));
+    expect(gzipIndex.headers.get("vary")).toBe("Accept-Encoding, Origin");
+  });
+
+  test("PUT /health and other wrong methods on known paths return Python 405", async () => {
+    const { app } = await withApp();
+    const putHealth = await app.handle(new Request("http://localhost/health", { method: "PUT" }));
+    expect(putHealth.status).toBe(405);
+    expect(putHealth.headers.get("allow")).toBe("GET");
+    expect(putHealth.headers.get("content-type")).toBe("application/json");
+    expect(await putHealth.json()).toEqual({ detail: "Method Not Allowed" });
+
+    const putLogin = await app.handle(new Request("http://localhost/api/v1/auth/login", { method: "PUT" }));
+    expect(putLogin.status).toBe(405);
+    expect(putLogin.headers.get("allow")).toBe("POST");
+    expect(await putLogin.json()).toEqual({ detail: "Method Not Allowed" });
+
+    const putUnknownApi = await app.handle(new Request("http://localhost/api/v1/does-not-exist", { method: "PUT" }));
+    expect(putUnknownApi.status).toBe(405);
+    expect(putUnknownApi.headers.get("allow")).toBe("GET");
+
+    const putAsset = await app.handle(new Request("http://localhost/assets/does-not-exist.js", { method: "PUT" }));
+    expect(putAsset.status).toBe(405);
+    expect(putAsset.headers.get("allow")).toBe("GET, HEAD");
+  });
+
+  test("successful admin reset clears contest data and the session cookie", async () => {
+    const { app, db } = await withApp();
+    const event = db.query("SELECT id, name, slug FROM events WHERE is_current = 1").get() as { id: number; name: string; slug: string };
+    const admin = db.query("SELECT id FROM users WHERE user_code = 'admin'").get() as { id: number };
+    const now = "2026-01-02 03:04:05.000000";
+    db.query(
+      "INSERT INTO songs (event_id, submitted_by_id, song_name, artist, song_type, remark, created_at, updated_at) VALUES (?, ?, 'Song', 'Artist', 'A', '', ?, ?)",
+    ).run(event.id, admin.id, now, now);
+    const song = db.query("SELECT id FROM songs ORDER BY id DESC LIMIT 1").get() as { id: number };
+    db.query(
+      "INSERT INTO draw_assignments (event_id, assigned_to_id, song_id, status, draw_kind, created_at, updated_at) VALUES (?, ?, ?, 'active', 'auto', ?, ?)",
+    ).run(event.id, admin.id, song.id, now, now);
+    const assignment = db.query("SELECT id FROM draw_assignments ORDER BY id DESC LIMIT 1").get() as { id: number };
+    db.query(
+      "INSERT INTO swap_rounds (event_id, round_number, starts_at, ends_at, round_kind, status, random_seed, created_at, updated_at) VALUES (?, 1, ?, ?, 'manual', 'open', 'seed', ?, ?)",
+    ).run(event.id, now, now, now, now);
+    const round = db.query("SELECT id FROM swap_rounds ORDER BY id DESC LIMIT 1").get() as { id: number };
+    db.query("INSERT INTO swap_requests (round_id, user_id, status, error_message, created_at, updated_at) VALUES (?, ?, 'pending', '', ?, ?)").run(
+      round.id,
+      admin.id,
+      now,
+      now,
+    );
+    const request = db.query("SELECT id FROM swap_requests ORDER BY id DESC LIMIT 1").get() as { id: number };
+    db.query("INSERT INTO swap_request_items (request_id, original_assignment_id, position, created_at, updated_at) VALUES (?, ?, 1, ?, ?)").run(
+      request.id,
+      assignment.id,
+      now,
+      now,
+    );
+
+    const cookie = await login(app, "admin", "change-me-please");
+    const reset = await app.handle(
+      new Request("http://localhost/api/v1/admin/reset", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ confirmation: "清除全部数据" }),
+      }),
+    );
+    expect(reset.status).toBe(200);
+    const payload = (await reset.json()) as { message: string; event_id: number; event_name: string; event_slug: string };
+    expect(payload.message).toBe("全部数据已清除，当前赛事已重置为报名阶段");
+    expect(payload.event_id).toBe(event.id);
+    expect(payload.event_name).toBe(event.name);
+    expect(payload.event_slug).toBe(event.slug);
+    expect(reset.headers.get("set-cookie") ?? "").toMatch(
+      /^zppz_session=""; expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; HttpOnly; Max-Age=0; Path=\/; SameSite=lax$/,
+    );
+    expect((db.query("SELECT COUNT(*) AS n FROM songs").get() as { n: number }).n).toBe(0);
+    expect((db.query("SELECT COUNT(*) AS n FROM draw_assignments").get() as { n: number }).n).toBe(0);
+    expect((db.query("SELECT COUNT(*) AS n FROM swap_request_items").get() as { n: number }).n).toBe(0);
+    expect((db.query("SELECT COUNT(*) AS n FROM user_sessions").get() as { n: number }).n).toBe(0);
+    expect((db.query("SELECT manual_phase FROM event_settings WHERE event_id = ?").get(event.id) as { manual_phase: string }).manual_phase).toBe("registration");
+    expect(db.query("SELECT id FROM users WHERE user_code = 'admin'").get()).toBeTruthy();
+  });
+
+  test("download confirmation cookie matches Python SameSite and attribute order", async () => {
+    const token = "a".repeat(32);
+    const response = zipResponse(Buffer.from("PK"), "chart.zip", token);
+    expect(response.headers.get("set-cookie")).toBe(`zppz_download_${token}=1; Max-Age=300; Path=/; SameSite=lax`);
   });
 });

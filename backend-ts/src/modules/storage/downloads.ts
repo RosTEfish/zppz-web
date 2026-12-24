@@ -154,7 +154,7 @@ export function zipResponse(bytes: Buffer, fileName: string, downloadToken?: str
   };
   if (downloadToken && DOWNLOAD_TOKEN_PATTERN.test(downloadToken)) {
     const secure = getSettings().secureCookies ? "; Secure" : "";
-    headers["set-cookie"] = `${DOWNLOAD_COOKIE_PREFIX}${downloadToken}=1; Max-Age=${DOWNLOAD_CONFIRMATION_SECONDS}; Path=/; SameSite=Lax${secure}`;
+    headers["set-cookie"] = `${DOWNLOAD_COOKIE_PREFIX}${downloadToken}=1; Max-Age=${DOWNLOAD_CONFIRMATION_SECONDS}; Path=/; SameSite=lax${secure}`;
   }
   return new Response(bytes, { headers });
 }
@@ -172,7 +172,7 @@ function generatedFileResponse(bytes: Buffer, fileName: string, downloadToken?: 
     };
     if (downloadToken && DOWNLOAD_TOKEN_PATTERN.test(downloadToken)) {
       const secure = getSettings().secureCookies ? "; Secure" : "";
-      headers["set-cookie"] = `${DOWNLOAD_COOKIE_PREFIX}${downloadToken}=1; Max-Age=${DOWNLOAD_CONFIRMATION_SECONDS}; Path=/; SameSite=Lax${secure}`;
+      headers["set-cookie"] = `${DOWNLOAD_COOKIE_PREFIX}${downloadToken}=1; Max-Age=${DOWNLOAD_CONFIRMATION_SECONDS}; Path=/; SameSite=lax${secure}`;
     }
     return new Response(bytes, { headers });
   } finally {
