@@ -1012,4 +1012,47 @@ describe("python parity contracts", () => {
     const meta = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download-metadata?ids=${chart.id}`));
     expect(await meta.json()).toMatchObject({ file_name: "guess-charts.zip", file_size: bytes.length, files: [] });
   });
+
+  test("banlist csv, batch report attributes, and encoded batch metadata urls match Python", async () => {
+    const { app, db } = await withApp();
+    const banlistDir = `${getSettings().assetsDir}/banlists`;
+    mkdirSync(banlistDir, { recursive: true });
+    writeFileSync(`${banlistDir}/名单.csv`, "song,artist\nA,B\n");
+    const csv = await app.handle(new Request("http://localhost/api/v1/assets/banlist/download"));
+    expect(csv.status).toBe(200);
+    expect(csv.headers.get("content-type")).toBe("text/csv; charset=utf-8");
+    const csvRange = await app.handle(new Request("http://localhost/api/v1/assets/banlist/download", { headers: { range: "bytes=0-3" } }));
+    expect(csvRange.status).toBe(206);
+    expect(csvRange.headers.get("content-type")).toBe("text/csv; charset=utf-8");
+
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "report-user", qq_id: "10011", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "Valid");
+    await setPhase(db, "guess");
+    const chart = db.query("SELECT id FROM guess_charts WHERE source_submission_id = ?").get(submission.id) as { id: number };
+    const missingId = chart.id + 99999;
+    const batch = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id},${missingId}`));
+    expect(batch.status).toBe(200);
+    const report = zipMembers(Buffer.from(await batch.arrayBuffer())).find((member) => member.name === "_下载报告.txt");
+    expect(report?.externalAttr).toBe(25165824);
+
+    const guessMeta = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download-metadata?ids=${chart.id},${missingId}`));
+    expect(await guessMeta.json()).toMatchObject({
+      download_url: `/api/v1/guess-game/charts/download.zip?ids=${chart.id}%2C${missingId}`,
+    });
+
+    db.query("UPDATE events SET is_current = 0 WHERE is_current = 1").run();
+    const now = "2026-01-02 03:04:05.000000";
+    db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES ('Next', 'zppz-next', 1, ?, ?)").run(now, now);
+    const archiveMeta = await app.handle(new Request(`http://localhost/api/v1/guess-archive/charts/download-metadata?ids=${chart.id},${missingId}`));
+    expect(await archiveMeta.json()).toMatchObject({
+      download_url: `/api/v1/guess-archive/charts/download.zip?ids=${chart.id}%2C${missingId}`,
+    });
+  });
 });

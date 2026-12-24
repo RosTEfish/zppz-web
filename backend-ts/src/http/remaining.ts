@@ -4,7 +4,7 @@ import { getSettings } from "../core/config.ts";
 import { ApiError } from "../core/errors.ts";
 import { getDb } from "../db/client.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { buildStreamingZip, safeDownloadName, zipResponse } from "../modules/storage/downloads.ts";
+import { buildStreamingZip, safeDownloadName, zipResponse, type ZipEntry } from "../modules/storage/downloads.ts";
 import { buildChartZip, isExtractedStorage, needsGeneratedOriginalZip, zipDownloadName } from "../modules/storage/chartStorage.ts";
 
 export function loveBucket(level: string, override?: unknown): "below_14" | "at_least_14" {
@@ -196,7 +196,7 @@ async function namedChartEntries(
   style: "original" | "public",
   missingLabel: string,
 ) {
-  const entries: Array<{ name: string; data: Buffer; stored: boolean; unixPermissions?: number }> = [];
+  const entries: ZipEntry[] = [];
   const used = new Set<string>();
   const skipped = missing.map((id) => (style === "public" ? `谱面 ID ${id} 不存在` : `谱面 ID ${id} 不存在或未归档`));
   for (const chart of charts) {
@@ -218,7 +218,7 @@ async function namedChartEntries(
     entries.push({ name, data: await buildChartZip(source.storagePath, style), stored: true, unixPermissions: 0o100644 });
   }
   if (!entries.length) throw new ApiError(404, missingLabel);
-  if (skipped.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(skipped.join("\n")), stored: true, unixPermissions: 0o600 });
+  if (skipped.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(skipped.join("\n")), stored: true, externalAttr: 25165824 });
   return entries;
 }
 
@@ -236,7 +236,7 @@ export async function guessBatchMetadata(db: ReturnType<typeof getDb>, charts: A
   const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
   const bytes = await buildStreamingZip(entries);
   return {
-    download_url: `/api/v1/guess-game/charts/download.zip?ids=${ids.join(",")}`,
+    download_url: `/api/v1/guess-game/charts/download.zip?${new URLSearchParams({ ids: ids.join(",") })}`,
     file_name: "guess-charts.zip",
     file_size: bytes.length,
     files: [],
@@ -257,7 +257,7 @@ export async function archiveBatchMetadata(db: ReturnType<typeof getDb>, charts:
   const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
   const bytes = await buildStreamingZip(entries);
   return {
-    download_url: `/api/v1/guess-archive/charts/download.zip?ids=${ids.join(",")}`,
+    download_url: `/api/v1/guess-archive/charts/download.zip?${new URLSearchParams({ ids: ids.join(",") })}`,
     file_name: "archive-charts.zip",
     file_size: bytes.length,
     files: [],
@@ -284,7 +284,7 @@ export async function submissionDownloadMetadata(row: Record<string, unknown>, d
 }
 
 async function adminSubmissionEntries(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>) {
-  const entries: Array<{ name: string; data: Buffer; stored: boolean; unixPermissions?: number }> = [];
+  const entries: ZipEntry[] = [];
   const missing: Array<Record<string, unknown>> = [];
   const used = new Set<string>();
   for (const row of rows) {
@@ -317,7 +317,7 @@ async function adminSubmissionEntries(db: ReturnType<typeof getDb>, rows: Array<
   if (!entries.length) throw new ApiError(404, "所选投稿文件均不存在");
   if (missing.length) {
     const report = `以下投稿文件不存在：\n${missing.map((row) => `- ID ${row.id}: ${row.file_name}`).join("\n")}`;
-    entries.push({ name: "_下载报告.txt", data: Buffer.from(report), stored: true, unixPermissions: 0o600 });
+    entries.push({ name: "_下载报告.txt", data: Buffer.from(report), stored: true, externalAttr: 25165824 });
   }
   return entries;
 }

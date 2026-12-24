@@ -79,7 +79,7 @@ function pythonQuote(value: string): string {
   }, "");
 }
 
-export type ZipEntry = { name: string; data: Buffer; stored?: boolean; unixPermissions?: number };
+export type ZipEntry = { name: string; data: Buffer; stored?: boolean; unixPermissions?: number; externalAttr?: number };
 
 /** Build a ZIP archive. Media defaults to stored; text can be deflated. */
 export async function buildZip(entries: ZipEntry[]): Promise<Buffer> {
@@ -114,7 +114,7 @@ export async function buildStreamingZip(entries: ZipEntry[]): Promise<Buffer> {
       level: stored ? 0 : undefined,
       dataDescriptor: true,
       extendedTimestamp: false,
-      unixMode: entry.unixPermissions ?? 0o100644,
+      ...(entry.externalAttr != null ? { externalFileAttributes: entry.externalAttr } : { unixMode: entry.unixPermissions ?? 0o100644 }),
       version: 20,
       versionMadeBy: 0x0314,
       lastModDate: stamp,

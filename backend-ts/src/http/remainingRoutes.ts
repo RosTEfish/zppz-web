@@ -101,7 +101,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
       : suffix.endsWith(".xls")
         ? "application/vnd.ms-excel"
-        : "text/csv";
+        : "text/csv; charset=utf-8";
     return fileResponse(file, { "cache-control": "public, max-age=300", "content-encoding": "identity", "content-disposition": fileDownloadDisposition(basename(file)) }, mediaType);
   })
   .get("/api/v1/assets/backgrounds/:file_name", ({ params }) => {
