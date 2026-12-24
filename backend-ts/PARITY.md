@@ -23,7 +23,8 @@ already matches and what remains before a runtime switch.
 - Bundled asset sync, including background WebP conversion and cover thumbnails
 - Local and R2 object storage adapters, signed preview tokens, ZIP downloads through JSZip
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
-- maidata normalization, audio duration via `music-metadata`, 7z/zip/rar extraction through the official `7z` CLI
+- maidata normalization, audio duration via `music-metadata`, and MP3 acceptance via `jamp3` frame and Xing/Info checks that follow mutagen's sync rules, 7z/zip/rar extraction through the official `7z` CLI
+- JSON API responses, including 422 errors, use `Content-Type: application/json`, matching Starlette. Static asset Content-Type values are unchanged.
 - OpenAPI path membership comes from the Elysia route inventory. Operation schemas, including request bodies, query parameters, and response models, come from the FastAPI contest catalog so `frontend/src/api/generated.ts` stays the same as main.
 - FastAPI-style 422 payloads for missing JSON fields, query bounds, and invalid JSON. Invalid JSON `loc` includes the decode offset.
 - Admin submission `limit`/`offset` use the same FastAPI bounds and 422 messages
@@ -45,7 +46,8 @@ The production database was not copied.
 Matched checks:
 
 - `/health`, `/api/v1/events/current`, `/api/v1/bootstrap`
-- Unknown `/api/v1/does-not-exist` status and body
+- Unknown `/api/v1/does-not-exist` status, body, and `Content-Type: application/json`
+- Damaged `track.mp3` uploads return HTTP 422 with `track.mp3 音频损坏或无法解析`. A valid CBR fixture stores `track_duration_seconds` `7.340408163265306`.
 - Invalid JSON 422 body, including `loc: ["body", 1]`
 - Admin pagination `limit=0` 422 body
 - Song create, song pool (`submitter`), and admin CSV export bytes

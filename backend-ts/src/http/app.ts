@@ -216,6 +216,23 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       set.status = 500;
       return errorBody("Internal Server Error");
     })
+    .mapResponse(({ response, set }) => {
+      if (response instanceof Response) {
+        const type = response.headers.get("content-type") ?? "";
+        if (!/^application\/json\s*;/i.test(type)) return;
+        const headers = new Headers(response.headers);
+        headers.set("content-type", "application/json");
+        return new Response(response.body, { status: response.status, headers });
+      }
+      if (response !== null && typeof response === "object") {
+        const headers = new Headers();
+        for (const [key, value] of Object.entries(set.headers)) {
+          if (value != null) headers.set(key, String(value));
+        }
+        headers.set("content-type", "application/json");
+        return new Response(JSON.stringify(response), { status: Number(set.status ?? 200), headers });
+      }
+    })
     .onAfterHandle(async ({ request, response, set }) => {
       if (!response) return;
       const accept = request.headers.get("accept-encoding") ?? "";

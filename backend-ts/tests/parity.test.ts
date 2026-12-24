@@ -9,7 +9,7 @@ import { prepareDatabase } from "../src/db/prepare.ts";
 import { createApp } from "../src/http/app.ts";
 import { resetLoginAttempts } from "../src/modules/auth/rateLimit.ts";
 import { buildZip } from "../src/modules/storage/downloads.ts";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { jsonDecodeOffset } from "../src/http/jsonOffset.ts";
 import { verifyPassword } from "../src/core/password.ts";
 import { materializePublicationEvents } from "../src/modules/webhooks/service.ts";
@@ -58,7 +58,7 @@ async function archiveBytes(title: string): Promise<Buffer> {
   const zip = new JSZip();
   zip.file("nested/maidata.txt", `&title=${title}\n&artist=Artist\n&lv_4=13\n&inote_4=(120){1},\n`);
   zip.file("nested/bg.png", pngCover());
-  zip.file("nested/track.mp3", Buffer.concat([Buffer.from("FFFB9064", "hex"), Buffer.alloc(413)]));
+  zip.file("nested/track.mp3", Buffer.concat([Buffer.from("FFFB9064", "hex"), Buffer.alloc(413), Buffer.from("FFFB9064", "hex"), Buffer.alloc(413)]));
   return Buffer.from(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }));
 }
 
@@ -72,7 +72,37 @@ describe("python parity contracts", () => {
     const { app } = await withApp();
     const response = await app.handle(new Request("http://localhost/api/v1/does-not-exist"));
     expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
     expect(await response.json()).toEqual({ detail: "Not found" });
+  });
+
+  test("JSON API responses use the Python Content-Type", async () => {
+    const { app } = await withApp();
+    const health = await app.handle(new Request("http://localhost/health"));
+    expect(health.status).toBe(200);
+    expect(health.headers.get("content-type")).toBe("application/json");
+    const current = await app.handle(new Request("http://localhost/api/v1/events/current"));
+    expect(current.status).toBe(200);
+    expect(current.headers.get("content-type")).toBe("application/json");
+    const invalid = await app.handle(
+      new Request("http://localhost/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{",
+      }),
+    );
+    expect(invalid.status).toBe(422);
+    expect(invalid.headers.get("content-type")).toBe("application/json");
+    const cookie = await login(app, "admin", "change-me-please");
+    const pagination = await app.handle(new Request("http://localhost/api/v1/admin/submissions?limit=0", { headers: { cookie } }));
+    expect(pagination.status).toBe(422);
+    expect(pagination.headers.get("content-type")).toBe("application/json");
+    const gzip = await app.handle(new Request("http://localhost/api/v1/bootstrap", { headers: { "accept-encoding": "gzip" } }));
+    expect(gzip.status).toBe(200);
+    expect(gzip.headers.get("content-encoding")).toBe("gzip");
+    expect(gzip.headers.get("content-type")).toBe("application/json");
+    const js = await app.handle(new Request("http://localhost/assets/AdminBanlist-BT97BsK9.js"));
+    expect(js.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
   });
 
   test("invalid JSON loc includes the decode offset", async () => {
@@ -427,5 +457,53 @@ describe("python parity contracts", () => {
       height: number;
     } | null;
     expect(asset).toEqual({ content_type: "image/png", width: 1, height: 1 });
+  });
+
+  test("damaged mp3 uploads are rejected and valid CBR duration matches Python", async () => {
+    const { app, db } = await withApp();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "audio-user", qq_id: "10004", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const created = await app.handle(
+      new Request("http://localhost/api/v1/song-pool/me", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ song_name: "Audio Song", artist: "Artist", song_type: "A" }),
+      }),
+    );
+    const song = (await created.json()) as { id: number };
+    await setPhase(db, "submission_1");
+
+    const damaged = new JSZip();
+    damaged.file("nested/maidata.txt", "&title=Damaged\n&artist=Artist\n&lv_4=13\n&inote_4=(120){1},\n");
+    damaged.file("nested/bg.png", pngCover());
+    damaged.file("nested/track.mp3", Buffer.concat([Buffer.from("FFFB9064", "hex"), Buffer.alloc(413)]));
+    const damagedForm = new FormData();
+    damagedForm.append("song_id", String(song.id));
+    damagedForm.append("track", "normal");
+    damagedForm.append("file", new File([Buffer.from(await damaged.generateAsync({ type: "uint8array" }))], "damaged.zip", { type: "application/zip" }));
+    const rejected = await app.handle(new Request("http://localhost/api/v1/submissions", { method: "POST", headers: { cookie }, body: damagedForm }));
+    expect(rejected.status).toBe(422);
+    expect(rejected.headers.get("content-type")).toBe("application/json");
+    expect(await rejected.json()).toEqual({ detail: "track.mp3 音频损坏或无法解析" });
+
+    const valid = new JSZip();
+    valid.file("nested/maidata.txt", "&title=Valid\n&artist=Artist\n&lv_4=13\n&inote_4=(120){1},\n");
+    valid.file("nested/bg.png", pngCover());
+    valid.file("nested/track.mp3", readFileSync(join(import.meta.dir, "fixtures/valid-cbr.mp3")));
+    const validForm = new FormData();
+    validForm.append("song_id", String(song.id));
+    validForm.append("track", "normal");
+    validForm.append("file", new File([Buffer.from(await valid.generateAsync({ type: "uint8array" }))], "valid.zip", { type: "application/zip" }));
+    const accepted = await app.handle(new Request("http://localhost/api/v1/submissions", { method: "POST", headers: { cookie }, body: validForm }));
+    expect(accepted.status).toBe(200);
+    const submission = (await accepted.json()) as { id: number; track_duration_seconds: number };
+    expect(submission.track_duration_seconds).toBe(7.340408163265306);
+    expect((db.query("SELECT track_duration_seconds FROM submissions WHERE id = ?").get(submission.id) as { track_duration_seconds: number }).track_duration_seconds).toBe(7.340408163265306);
   });
 });

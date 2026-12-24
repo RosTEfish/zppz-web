@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
+import { MP3 } from "jamp3";
 import { parseBuffer } from "music-metadata";
 import sharp from "sharp";
 import { extractListedMembers, listArchiveMembers, MISSING_SEVENZIP_ERROR, type ListedMember } from "./sevenzip.ts";
@@ -202,14 +203,29 @@ export function parseMaidata(text: string): { title: string; author: string; lev
   return { title, author, levels };
 }
 
+async function mp3AcceptedByMutagenRules(path: string): Promise<boolean> {
+  const data = await new MP3().read(path, { mpeg: true, mpegQuick: false, id3v2: true, id3v1: true });
+  const frames = data.mpeg?.frameCount ?? 0;
+  const tagged = (data.frames?.headers.length ?? 0) > 0;
+  return tagged || frames >= 2;
+}
+
 async function audioDuration(path: string, name: string): Promise<number> {
+  const label = basename(name);
+  const ogg = extname(name).toLowerCase() === ".ogg";
   try {
-    const metadata = await parseBuffer(readFileSync(path), { mimeType: extname(name).toLowerCase() === ".ogg" ? "audio/ogg" : "audio/mpeg" });
+    if (!ogg && !(await mp3AcceptedByMutagenRules(path))) {
+      throw new ArchiveParseError(`${label} 音频损坏或无法解析`);
+    }
+    const metadata = await parseBuffer(readFileSync(path), { mimeType: ogg ? "audio/ogg" : "audio/mpeg" });
     const duration = Number(metadata.format.duration ?? 0);
-    if (!(duration > 0)) throw new Error("zero");
-    return duration;
-  } catch {
-    throw new ArchiveParseError(`${basename(name)} 音频损坏或无法解析`);
+    if (duration > 0) return duration;
+    if (ogg && !metadata.format.codec) throw new ArchiveParseError(`${label} 音频损坏或时长为 0`);
+    if (!ogg && metadata.format.codec) throw new ArchiveParseError(`${label} 音频损坏或时长为 0`);
+    throw new ArchiveParseError(`${label} 音频损坏或无法解析`);
+  } catch (error) {
+    if (error instanceof ArchiveParseError) throw error;
+    throw new ArchiveParseError(`${label} 音频损坏或无法解析`);
   }
 }
 

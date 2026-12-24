@@ -24,6 +24,7 @@
     "elysia": "1.4.34",
     "exceljs": "^4.4.0",
     "fuzzball": "^2.2.6",
+    "jamp3": "^0.6.3",
     "jszip": "^3.10.2",
     "music-metadata": "^13.6.5",
     "sharp": "^0.35.6"
