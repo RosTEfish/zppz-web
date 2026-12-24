@@ -1,5 +1,4 @@
 import { createHash, createHmac } from "node:crypto";
-import bcrypt from "bcryptjs";
 
 const V2_RE =
   /^\$bcrypt-sha256\$v=(?<version>\d+),t=(?<ident>2b),r=(?<rounds>\d{1,2})\$(?<salt>[^$]{22})\$(?<digest>[^$]{31})$/;
@@ -25,7 +24,7 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   if (storedHash.startsWith("$2a$") || storedHash.startsWith("$2b$") || storedHash.startsWith("$2y$")) {
     const normalized = storedHash.startsWith("$2y$") ? `$2b$${storedHash.slice(4)}` : storedHash;
     try {
-      return bcrypt.compareSync(password, normalized);
+      return await Bun.password.verify(password, normalized);
     } catch {
       return false;
     }
@@ -90,7 +89,7 @@ export function verifyPasslibBcryptSha256(password: string, storedHash: string):
   if (!prehashed) return false;
   const embedded = `$${parsed.ident}$${String(parsed.rounds).padStart(2, "0")}$${parsed.salt}${parsed.digest}`;
   try {
-    return bcrypt.compareSync(prehashed.toString("ascii"), embedded);
+    return Bun.password.verifySync(prehashed.toString("ascii"), embedded);
   } catch {
     return false;
   }

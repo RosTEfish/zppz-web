@@ -3,7 +3,7 @@ import { ApiError } from "../../core/errors.ts";
 import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
 import { getPhaseStatus } from "../events/phasePolicy.ts";
 import { ensureGlobalDraw } from "../draw/service.ts";
-import { recordDomainEvent } from "../realtime/outbox.ts";
+import { recordSources } from "../realtime/outbox.ts";
 import { currentEventId, serializeSong } from "../../http/helpers.ts";
 import { loadUserWithRoles } from "../../core/session.ts";
 import { publicUserPayload, userPayload, type UserRow } from "../../core/roles.ts";
@@ -212,8 +212,8 @@ export function rollForUser(db: Database, user: UserRow, assignmentIds: number[]
       "INSERT INTO swap_request_items (request_id, original_assignment_id, replacement_assignment_id, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
     ).run(request.id, original!.id, replacementId, position, now, now);
   });
-  recordDomainEvent(db, "swap.updated", { event_id: eventId });
-  recordDomainEvent(db, "draw.reveal", { event_id: eventId });
+  recordSources(db, "swap.updated", ["SwapRequest", "SwapRequestItem", "SwapExcludedSong", "SwapRound"]);
+  recordSources(db, "draw.reveal", ["DrawAssignment"]);
   return mySwapPayload(db, user);
 }
 

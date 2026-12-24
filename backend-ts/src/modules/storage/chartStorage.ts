@@ -182,7 +182,10 @@ export async function extractedObjectKeys(storagePath: string | null | undefined
 
 export function enqueueStorageDeletion(db: Database, key: string | null | undefined): void {
   if (!key) return;
-  db.query("INSERT INTO storage_deletions (object_key, created_at) VALUES (?, ?)").run(key, utcNowSqlite());
+  const existing = db.query("SELECT id FROM storage_deletions WHERE object_key = ?").get(key);
+  if (existing) return;
+  const now = utcNowSqlite();
+  db.query("INSERT INTO storage_deletions (object_key, attempts, last_error, created_at, updated_at) VALUES (?, 0, '', ?, ?)").run(key, now, now);
 }
 
 export async function enqueueChartStorageDeletion(db: Database, storagePath: string | null | undefined, publicStoragePath?: string | null): Promise<void> {

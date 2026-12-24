@@ -704,6 +704,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/submissions/{submission_id}/replace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Admin Replace Submission
+         * @deprecated
+         */
+        post: operations["admin_replace_submission_api_v1_admin_submissions__submission_id__replace_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/submissions/{submission_id}/resources/rebuild": {
         parameters: {
             query?: never;
@@ -1873,7 +1893,11 @@ export interface paths {
         /** My Submissions */
         get: operations["my_submissions_api_v1_submissions_get"];
         put?: never;
-        post?: never;
+        /**
+         * Upload Submission
+         * @deprecated
+         */
+        post: operations["upload_submission_api_v1_submissions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2096,6 +2120,26 @@ export interface paths {
         get: operations["submission_preview_manifest_api_v1_submissions__submission_id__preview_manifest_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/submissions/{submission_id}/replace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace Submission
+         * @deprecated
+         */
+        post: operations["replace_submission_api_v1_submissions__submission_id__replace_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3789,7 +3833,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BanAliasCreate"];
+                "application/json": {
+                    entry_id: number;
+                    title: string;
+                    artist: string;
+                };
             };
         };
         responses: {
@@ -3824,7 +3872,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_import_banlist_api_v1_admin_banlist_import_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -3981,7 +4032,15 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EventPhasesUpdate"];
+                "application/json": {
+                    phases: {
+                        phase: string;
+                        starts_at: string;
+                        ends_at: string;
+                    }[];
+                    phase_mode?: string;
+                    manual_phase?: string | null;
+                };
             };
         };
         responses: {
@@ -4014,7 +4073,16 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EventUpdate"];
+                "application/json": {
+                    name: string;
+                    participant_song_limit: number;
+                    audience_song_limit: number;
+                    draw_songs_per_participant: number;
+                    true_love_vote_limit_below_14: number;
+                    true_love_vote_limit_at_least_14: number;
+                    funny_vote_limit: number;
+                    announcement_text?: string;
+                };
             };
         };
         responses: {
@@ -4047,7 +4115,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EventRotateRequest"];
+                "application/json": {
+                    confirmation: string;
+                    name: string;
+                    slug: string;
+                };
             };
         };
         responses: {
@@ -4102,7 +4174,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AuthorCandidatesUpdate"];
+                "application/json": {
+                    rows: {
+                        user_id: number;
+                        display_id?: string;
+                    }[];
+                };
             };
         };
         responses: {
@@ -4157,7 +4234,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BatchDeleteRequest"];
+                "application/json": {
+                    ids: number[];
+                };
             };
         };
         responses: {
@@ -4190,7 +4269,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_admin_import_charts_api_v1_admin_guess_game_charts_import_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -4227,7 +4309,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["GuessChartCreate"];
+                "application/json": {
+                    title?: string;
+                    author?: string;
+                    designer?: string;
+                    level?: string;
+                };
             };
         };
         responses: {
@@ -4332,7 +4419,7 @@ export interface operations {
         parameters: {
             query?: {
                 scope?: string;
-                include_details?: boolean;
+                include_details?: string;
             };
             header?: never;
             path?: never;
@@ -4426,7 +4513,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AdminResetRequest"];
+                "application/json": {
+                    confirmation: string;
+                };
             };
         };
         responses: {
@@ -4479,7 +4568,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BatchDeleteRequest"];
+                "application/json": {
+                    ids: number[];
+                };
             };
         };
         responses: {
@@ -4532,7 +4623,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_import_songs_api_v1_admin_song_pool_import_csv_post"];
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -4569,7 +4663,13 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SongCreate"];
+                "application/json": {
+                    song_name: string;
+                    artist: string;
+                    song_type?: string;
+                    remark?: string;
+                    acknowledge_ban_warning?: boolean;
+                };
             };
         };
         responses: {
@@ -4651,10 +4751,10 @@ export interface operations {
     admin_list_submissions_api_v1_admin_submissions_get: {
         parameters: {
             query?: {
-                tracks?: string | null;
-                track?: string | null;
                 limit?: number;
                 offset?: number;
+                tracks?: string;
+                track?: string;
             };
             header?: never;
             path?: never;
@@ -4691,7 +4791,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BatchDeleteRequest"];
+                "application/json": {
+                    ids: number[];
+                };
             };
         };
         responses: {
@@ -4718,9 +4820,7 @@ export interface operations {
     admin_download_metadata_api_v1_admin_submissions_download_metadata_get: {
         parameters: {
             query?: {
-                ids?: string | null;
-                tracks?: string | null;
-                track?: string | null;
+                ids?: string;
             };
             header?: never;
             path?: never;
@@ -4751,10 +4851,7 @@ export interface operations {
     admin_download_zip_api_v1_admin_submissions_download_zip_get: {
         parameters: {
             query?: {
-                ids?: string | null;
-                tracks?: string | null;
-                track?: string | null;
-                download_token?: string | null;
+                ids?: string;
             };
             header?: never;
             path?: never;
@@ -5019,6 +5116,45 @@ export interface operations {
             };
         };
     };
+    admin_replace_submission_api_v1_admin_submissions__submission_id__replace_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                submission_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    track?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStoredFileRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     rebuild_submission_resources_api_v1_admin_submissions__submission_id__resources_rebuild_post: {
         parameters: {
             query?: never;
@@ -5061,7 +5197,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AdminSubmissionUploadIntentCreate"];
+                "application/json": {
+                    file_name: string;
+                    file_size: number;
+                    content_type: string;
+                };
             };
         };
         responses: {
@@ -5207,7 +5347,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ResetPasswordRequest"];
+                "application/json": {
+                    user_id: number;
+                    new_password: string;
+                };
             };
         };
         responses: {
@@ -5244,7 +5387,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AdminUserUpdate"];
+                "application/json": {
+                    roles: string[];
+                    is_active?: boolean;
+                    identity: string;
+                    display_name?: string;
+                };
             };
         };
         responses: {
@@ -5297,7 +5445,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebhookIntegrationCreate"];
+                "application/json": {
+                    name: string;
+                };
             };
         };
         responses: {
@@ -5642,7 +5792,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ChangePasswordRequest"];
+                "application/json": {
+                    old_password: string;
+                    new_password: string;
+                };
             };
         };
         responses: {
@@ -5677,7 +5830,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LoginRequest"];
+                "application/json": {
+                    user_code: string;
+                    password: string;
+                };
             };
         };
         responses: {
@@ -5752,7 +5908,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateProfileRequest"];
+                "application/json": {
+                    display_name: string;
+                    identity: string;
+                };
             };
         };
         responses: {
@@ -5785,7 +5944,12 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RegisterRequest"];
+                "application/json": {
+                    user_code: string;
+                    qq_id: string;
+                    password: string;
+                    identity?: string;
+                };
             };
         };
         responses: {
@@ -5818,7 +5982,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["BanCheckRequest"];
+                "application/json": {
+                    title: string;
+                    artist: string;
+                };
             };
         };
         responses: {
@@ -5957,7 +6124,7 @@ export interface operations {
     domain_events_api_v1_events_get: {
         parameters: {
             query?: {
-                after?: number | null;
+                after?: number;
             };
             header?: never;
             path?: never;
@@ -6008,8 +6175,7 @@ export interface operations {
     list_charts_api_v1_guess_archive_charts_get: {
         parameters: {
             query?: {
-                event_id?: number | null;
-                submitter_user_id?: number | null;
+                event_id?: number;
             };
             header?: never;
             path?: never;
@@ -6039,8 +6205,8 @@ export interface operations {
     };
     download_charts_metadata_api_v1_guess_archive_charts_download_metadata_get: {
         parameters: {
-            query: {
-                ids: string;
+            query?: {
+                ids?: string;
             };
             header?: never;
             path?: never;
@@ -6070,9 +6236,8 @@ export interface operations {
     };
     download_charts_zip_api_v1_guess_archive_charts_download_zip_get: {
         parameters: {
-            query: {
-                ids: string;
-                download_token?: string | null;
+            query?: {
+                ids?: string;
             };
             header?: never;
             path?: never;
@@ -6348,8 +6513,8 @@ export interface operations {
     };
     download_charts_metadata_api_v1_guess_game_charts_download_metadata_get: {
         parameters: {
-            query: {
-                ids: string;
+            query?: {
+                ids?: string;
             };
             header?: never;
             path?: never;
@@ -6379,9 +6544,8 @@ export interface operations {
     };
     download_charts_zip_api_v1_guess_game_charts_download_zip_get: {
         parameters: {
-            query: {
-                ids: string;
-                download_token?: string | null;
+            query?: {
+                ids?: string;
             };
             header?: never;
             path?: never;
@@ -6484,7 +6648,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AuthorGuessRequest"];
+                "application/json": {
+                    guessed_user_id: number;
+                };
             };
         };
         responses: {
@@ -6585,7 +6751,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CommentCreate"];
+                "application/json": {
+                    content: string;
+                };
             };
         };
         responses: {
@@ -6715,7 +6883,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AuthorGuessRequest"];
+                "application/json": {
+                    guessed_user_id: number;
+                };
             };
         };
         responses: {
@@ -6898,7 +7068,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["VoteRequest"];
+                "application/json": {
+                    chart_id: number;
+                    vote_type: string;
+                };
             };
         };
         responses: {
@@ -6933,7 +7106,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["VoteRequest"];
+                "application/json": {
+                    chart_id: number;
+                    vote_type: string;
+                };
             };
         };
         responses: {
@@ -6981,10 +7157,10 @@ export interface operations {
     };
     webhook_cover_asset_api_v1_integrations_webhook_assets__asset_id__get: {
         parameters: {
-            query: {
-                endpoint: string;
-                expires: number;
-                signature: string;
+            query?: {
+                endpoint?: string;
+                expires?: number;
+                signature?: string;
             };
             header?: never;
             path: {
@@ -7043,7 +7219,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebhookEndpointWrite"];
+                "application/json": {
+                    callback_url: string;
+                    events: string[];
+                    schema_version?: number;
+                };
             };
         };
         responses: {
@@ -7165,7 +7345,13 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SongCreate"];
+                "application/json": {
+                    song_name: string;
+                    artist: string;
+                    song_type?: string;
+                    remark?: string;
+                    acknowledge_ban_warning?: boolean;
+                };
             };
         };
         responses: {
@@ -7200,7 +7386,13 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SongCreate"];
+                "application/json": {
+                    song_name: string;
+                    artist: string;
+                    song_type?: string;
+                    remark?: string;
+                    acknowledge_ban_warning?: boolean;
+                };
             };
         };
         responses: {
@@ -7273,6 +7465,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StoredFileRead"][];
+                };
+            };
+        };
+    };
+    upload_submission_api_v1_submissions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    song_id?: number | string;
+                    track?: string;
+                    acknowledge_ban_warning?: boolean | string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredFileRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -7401,7 +7632,15 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SubmissionUploadIntentCreate"];
+                "application/json": {
+                    file_name: string;
+                    file_size: number;
+                    track?: string;
+                    song_id?: number | null;
+                    submission_id?: number | null;
+                    content_type: string;
+                    acknowledge_ban_warning?: boolean;
+                };
             };
         };
         responses: {
@@ -7671,6 +7910,46 @@ export interface operations {
             };
         };
     };
+    replace_submission_api_v1_submissions__submission_id__replace_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                submission_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                    track?: string;
+                    acknowledge_ban_warning?: boolean | string;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoredFileRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     update_submission_track_api_v1_submissions__submission_id__track_patch: {
         parameters: {
             query?: never;
@@ -7682,7 +7961,9 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SubmissionTrackUpdate"];
+                "application/json": {
+                    track: string;
+                };
             };
         };
         responses: {
@@ -7777,7 +8058,10 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SwapSelectionUpdate"];
+                "application/json": {
+                    assignment_ids: number[];
+                    mode?: string;
+                };
             };
         };
         responses: {

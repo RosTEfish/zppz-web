@@ -15,17 +15,6 @@ export const TEXT_RESOURCE_CACHE_CONTROL = "public, max-age=300";
 export const PUBLIC_API_CACHE_CONTROL = "public, max-age=30, s-maxage=30, stale-while-revalidate=60";
 export const ANONYMOUS_BOOTSTRAP_CACHE_CONTROL = "public, max-age=0, s-maxage=30, stale-while-revalidate=60";
 
-export function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json", ...headers },
-  });
-}
-
-export function empty(status = 204, headers: Record<string, string> = {}): Response {
-  return new Response(null, { status, headers });
-}
-
 export function clientContext(request: Request): { ip: string; enforceIp: boolean } {
   const settings = getSettings();
   const peer = request.headers.get("x-zppz-peer") || "127.0.0.1";

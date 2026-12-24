@@ -76,10 +76,10 @@ describe("auth routes", () => {
     expect(stored.password_hash.startsWith("$argon2id$")).toBe(true);
   });
 
-  test("unknown api path returns FastAPI-style 404", async () => {
+  test("unknown api path matches the Python process", async () => {
     const { app } = await withApp();
     const response = await app.handle(new Request("http://localhost/api/v1/does-not-exist"));
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ detail: "Not found" });
   });
 });

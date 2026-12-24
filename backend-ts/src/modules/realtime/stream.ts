@@ -1,5 +1,4 @@
 import type { Database } from "bun:sqlite";
-import { getSettings } from "../../core/config.ts";
 import { hasAdminAccess } from "../../core/roles.ts";
 import { extractToken, lookupSession, optionalUser } from "../../core/session.ts";
 import { isExpired, utcIso } from "../../core/time.ts";
@@ -33,10 +32,7 @@ function keepaliveEvery(): number {
 }
 
 export function presentedCredentials(request: Request): boolean {
-  const settings = getSettings();
-  const cookie = request.headers.get("cookie") ?? "";
-  if (cookie.split(";").some((part) => part.trim().startsWith(`${settings.sessionCookieName}=`))) return true;
-  return (request.headers.get("authorization") ?? "").toLowerCase().startsWith("bearer ");
+  return extractToken(request) != null;
 }
 
 export function snapshotViewer(request: Request): { presented: boolean; userId: number | null; isAdmin: boolean } {

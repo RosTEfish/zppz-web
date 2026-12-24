@@ -1,3 +1,4 @@
+import { parseArgs } from "node:util";
 import { getDb } from "../db/client.ts";
 import { ensureRoles, loadUserByCode, setUserRoles } from "../core/session.ts";
 import { utcNowSqlite } from "../core/time.ts";
@@ -6,11 +7,16 @@ import { getSettings, validatePreview } from "../core/config.ts";
 import { manifestPayload } from "../modules/preview/service.ts";
 import { migrateExtractedCharts } from "../modules/storage/chartMigration.ts";
 
-const [command, ...args] = process.argv.slice(2);
+const [command, ...argv] = process.argv.slice(2);
 
 if (command === "set-owner") {
-  const flag = args.indexOf("--user-code");
-  const userCode = flag >= 0 ? args[flag + 1] : args[0];
+  const { values, positionals } = parseArgs({
+    args: argv,
+    options: { "user-code": { type: "string" } },
+    allowPositionals: true,
+    strict: false,
+  });
+  const userCode = (typeof values["user-code"] === "string" ? values["user-code"] : positionals[0]) ?? "";
   if (!userCode) {
     console.error("user_code cannot be empty");
     process.exit(1);
@@ -73,16 +79,23 @@ if (command === "set-owner") {
     .run(utcNowSqlite());
   console.log(`worker recovery queued ${result.changes} interrupted job(s)`);
 } else if (command === "migrate-extracted-charts") {
-  const dryRun = args.includes("--dry-run");
-  const limitFlag = args.indexOf("--limit");
-  const eventFlag = args.indexOf("--event-id");
-  const limit = limitFlag >= 0 ? Number(args[limitFlag + 1]) : null;
-  const eventId = eventFlag >= 0 ? Number(args[eventFlag + 1]) : null;
-  if (limitFlag >= 0 && !Number.isInteger(limit)) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      "dry-run": { type: "boolean", default: false },
+      limit: { type: "string" },
+      "event-id": { type: "string" },
+    },
+    strict: false,
+  });
+  const dryRun = Boolean(values["dry-run"]);
+  const limit = values.limit == null ? null : Number(values.limit);
+  const eventId = values["event-id"] == null ? null : Number(values["event-id"]);
+  if (values.limit != null && !Number.isInteger(limit)) {
     console.error("--limit must be an integer");
     process.exit(1);
   }
-  if (eventFlag >= 0 && !Number.isInteger(eventId)) {
+  if (values["event-id"] != null && !Number.isInteger(eventId)) {
     console.error("--event-id must be an integer");
     process.exit(1);
   }

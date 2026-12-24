@@ -18,7 +18,7 @@ export function loadUserWithRoles(db: Database, userId: number): UserRow | null 
   if (!user) return null;
   const roles = db
     .query(
-      "SELECT roles.id, roles.name, roles.label FROM roles JOIN user_roles ON user_roles.role_id = roles.id WHERE user_roles.user_id = ? ORDER BY user_roles.rowid",
+      "SELECT roles.id, roles.name, roles.label FROM roles JOIN user_roles ON user_roles.role_id = roles.id WHERE user_roles.user_id = ? ORDER BY roles.id",
     )
     .all(userId) as RoleRow[];
   return { ...user, roles };
@@ -83,20 +83,7 @@ export function requireCurrentSession(db: Database, request: Request): { session
   return found;
 }
 
-export function cookieHeader(token: string | null): string {
-  const settings = getSettings();
-  const parts = [
-    `${settings.sessionCookieName}=${token ?? ""}`,
-    "HttpOnly",
-    "SameSite=Lax",
-    "Path=/",
-    `Max-Age=${token ? settings.sessionExpireHours * 3600 : 0}`,
-  ];
-  if (settings.secureCookies) parts.push("Secure");
-  return parts.join("; ");
-}
-
-export function issueSession(db: Database, user: UserRow): { token: string; cookie: string } {
+export function issueSession(db: Database, user: UserRow): { token: string } {
   const settings = getSettings();
   const token = newSessionToken();
   const now = utcNowSqlite();
@@ -107,7 +94,7 @@ export function issueSession(db: Database, user: UserRow): { token: string; cook
     now,
     now,
   );
-  return { token, cookie: cookieHeader(token) };
+  return { token };
 }
 
 export function revokeRequestSession(db: Database, request: Request): void {

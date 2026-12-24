@@ -10,7 +10,7 @@ import { ArchiveParseError, buildPublicPackage, prepareArchive, type ParsedArchi
 import { enqueueChartStorageDeletion, enqueueStorageDeletion, isExtractedStorage, loadManifest, materializedMembers, storePreparedChart } from "../storage/chartStorage.ts";
 import { getObjectStore, materializedObject } from "../storage/objectStorage.ts";
 import { buildZip } from "../storage/downloads.ts";
-import { recordDomainEvent } from "../realtime/outbox.ts";
+import { recordJobEvent, recordSources } from "../realtime/outbox.ts";
 import { ensurePreviewBundle } from "../preview/service.ts";
 
 const LEASE_SECONDS = 20 * 60;
@@ -42,7 +42,7 @@ export function serializeProcessingJob(db: Database, job: Record<string, unknown
   };
 }
 
-export function enqueueUploadJob(db: Database, intent: Record<string, unknown>) {
+export function enqueueUploadJob(db: Database, intent: Record<string, unknown>, options: { emit?: boolean } = {}) {
   const existing = db.query("SELECT * FROM submission_processing_jobs WHERE upload_intent_id = ?").get(intent.id as string) as Record<string, unknown> | null;
   if (existing) return existing;
   const now = utcNowSqlite();
@@ -54,8 +54,9 @@ export function enqueueUploadJob(db: Database, intent: Record<string, unknown>) 
     ) VALUES (?, ?, ?, ?, 'upload', ?, ?, ?, '', 'queued', 'uploaded', 0, ?, '', '', '{}', ?, ?)`,
   ).run(id, intent.id, intent.event_id, intent.user_id, intent.source_song_id, intent.replace_submission_id, intent.object_key, now, now, now);
   db.query("UPDATE submission_upload_intents SET status = 'uploaded', error_message = '', updated_at = ? WHERE id = ?").run(now, intent.id);
-  recordDomainEvent(db, "submission.job", { job_id: id }, Number(intent.user_id));
-  return db.query("SELECT * FROM submission_processing_jobs WHERE id = ?").get(id) as Record<string, unknown>;
+  const job = db.query("SELECT * FROM submission_processing_jobs WHERE id = ?").get(id) as Record<string, unknown>;
+  if (options.emit !== false) recordJobEvent(db, job as { id: unknown; status: unknown; stage: unknown; user_id: unknown });
+  return job;
 }
 
 function writeCover(eventId: number, sourceType: string, sourceId: number, parsed: ParsedArchive): string {
@@ -94,10 +95,10 @@ export function syncParsedSource(db: Database, eventId: number, sourceType: stri
   for (const chart of existing) {
     if (!active.has(String(chart.source_level_slot))) db.query("DELETE FROM guess_charts WHERE id = ?").run(chart.id);
   }
-  recordDomainEvent(db, "guess.state", { event_id: eventId });
+  recordSources(db, "guess.state", ["GuessChart"]);
 }
 
-export async function processJob(jobId: string): Promise<void> {
+export async function processJob(jobId: string, options: { emit?: boolean } = {}): Promise<void> {
   const db = getDb();
   const job = db.query("SELECT * FROM submission_processing_jobs WHERE id = ?").get(jobId) as Record<string, unknown> | null;
   if (!job || job.status !== "processing") return;
@@ -132,7 +133,7 @@ export async function processJob(jobId: string): Promise<void> {
         if (!row) {
           db.query(
             `INSERT INTO submissions (event_id, user_id, source_song_id, source_kind, track, file_name, storage_path, public_package_status, public_package_message, track_duration_seconds, has_readme, file_size, review_status, review_note, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?, 'pending', '', ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', ?, ?, ?, 'approved', '', ?, ?)`,
           ).run(
             intent.event_id,
             intent.user_id,
@@ -182,7 +183,10 @@ export async function processJob(jobId: string): Promise<void> {
         rmSync(dir, { recursive: true, force: true });
       }
     }
-    recordDomainEvent(db, "submission.job", { job_id: jobId }, Number(job.user_id));
+    if (options.emit !== false) {
+      const finished = db.query("SELECT * FROM submission_processing_jobs WHERE id = ?").get(jobId) as Record<string, unknown>;
+      recordJobEvent(db, finished as { id: unknown; status: unknown; stage: unknown; user_id: unknown });
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const now = utcNowSqlite();
@@ -193,7 +197,10 @@ export async function processJob(jobId: string): Promise<void> {
       jobId,
     );
     if (intent) db.query("UPDATE submission_upload_intents SET status='failed', error_message=?, updated_at=? WHERE id=?").run(message.slice(0, 500), now, intent.id);
-    recordDomainEvent(db, "submission.job", { job_id: jobId }, Number(job.user_id));
+    if (options.emit !== false) {
+      const failed = db.query("SELECT * FROM submission_processing_jobs WHERE id = ?").get(jobId) as Record<string, unknown>;
+      recordJobEvent(db, failed as { id: unknown; status: unknown; stage: unknown; user_id: unknown });
+    }
   }
 }
 
@@ -212,6 +219,8 @@ export async function processNextJob(): Promise<boolean> {
     now,
     candidate.id,
   );
+  const claimed = db.query("SELECT * FROM submission_processing_jobs WHERE id = ?").get(candidate.id) as Record<string, unknown>;
+  recordJobEvent(db, claimed as { id: unknown; status: unknown; stage: unknown; user_id: unknown });
   await processJob(candidate.id);
   return true;
 }
@@ -256,7 +265,7 @@ async function parseStoredSource(storagePath: string, fileName: string) {
         const zipPath = join(dir, "chart.zip");
         writeFileSync(
           zipPath,
-          buildZip(Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: true }))),
+          await buildZip(Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: true }))),
         );
         return await prepareArchive(zipPath, join(dir, "out"));
       } finally {
@@ -322,7 +331,7 @@ export async function rebuildEventCharts(db: Database, eventId: number) {
       result.deleted += 1;
     }
   }
-  recordDomainEvent(db, "guess.state", { event_id: eventId });
+  recordSources(db, "guess.state", ["GuessChart"]);
   return result;
 }
 

@@ -1,5 +1,5 @@
-import { crc32 } from "node:zlib";
 import { readFileSync, statSync } from "node:fs";
+import JSZip from "jszip";
 import { ApiError } from "../../core/errors.ts";
 import { getSettings } from "../../core/config.ts";
 
@@ -47,93 +47,18 @@ export function contentDisposition(fileName: string): string {
 
 export type ZipEntry = { name: string; data: Buffer; stored?: boolean };
 
-function dosDateTime(date = new Date()): { time: number; date: number } {
-  const time = (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
-  const dosDate = ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
-  return { time, date: dosDate };
-}
-
-function u16(value: number): Buffer {
-  const buf = Buffer.alloc(2);
-  buf.writeUInt16LE(value);
-  return buf;
-}
-
-function u32(value: number): Buffer {
-  const buf = Buffer.alloc(4);
-  buf.writeUInt32LE(value >>> 0);
-  return buf;
-}
-
 /** Build a ZIP archive. Media defaults to stored; text can be deflated. */
-export function buildZip(entries: ZipEntry[]): Buffer {
-  const { time, date } = dosDateTime();
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
+export async function buildZip(entries: ZipEntry[]): Promise<Buffer> {
+  const zip = new JSZip();
   for (const entry of entries) {
-    const name = Buffer.from(entry.name, "utf8");
-    const data = entry.data;
     const stored = entry.stored !== false;
-    let payload: Buffer = data;
-    if (!stored) {
-      const deflated = Bun.deflateSync(new Uint8Array(data));
-      payload = Buffer.alloc(deflated.byteLength);
-      payload.set(deflated);
-    }
-    const method = stored ? 0 : 8;
-    const crc = crc32(data) >>> 0;
-    const local = Buffer.concat([
-      Buffer.from("PK\u0003\u0004"),
-      u16(20),
-      u16(0),
-      u16(method),
-      u16(time),
-      u16(date),
-      u32(crc),
-      u32(payload.length),
-      u32(data.length),
-      u16(name.length),
-      u16(0),
-      name,
-      payload,
-    ] as Uint8Array[]);
-    const central = Buffer.concat([
-      Buffer.from("PK\u0001\u0002"),
-      u16(20),
-      u16(20),
-      u16(0),
-      u16(method),
-      u16(time),
-      u16(date),
-      u32(crc),
-      u32(payload.length),
-      u32(data.length),
-      u16(name.length),
-      u16(0),
-      u16(0),
-      u16(0),
-      u16(0),
-      u32(0),
-      u32(offset),
-      name,
-    ]);
-    locals.push(local);
-    centrals.push(central);
-    offset += local.length;
+    zip.file(entry.name, entry.data, {
+      compression: stored ? "STORE" : "DEFLATE",
+      binary: true,
+      createFolders: false,
+    });
   }
-  const centralDir = Buffer.concat(centrals);
-  const eocd = Buffer.concat([
-    Buffer.from("PK\u0005\u0006"),
-    u16(0),
-    u16(0),
-    u16(entries.length),
-    u16(entries.length),
-    u32(centralDir.length),
-    u32(offset),
-    u16(0),
-  ]);
-  return Buffer.concat([...locals, centralDir, eocd]);
+  return Buffer.from(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", platform: "UNIX" }));
 }
 
 export function zipResponse(bytes: Buffer, fileName: string, downloadToken?: string | null): Response {

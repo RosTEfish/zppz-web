@@ -113,8 +113,8 @@ describe("remaining api routes", () => {
     expect(gzip.headers.get("content-encoding")).toBe("gzip");
   });
 
-  test("zip builder and preview tokens round-trip", () => {
-    const zip = buildZip([{ name: "maidata.txt", data: Buffer.from("&title=demo\n"), stored: false }]);
+  test("zip builder and preview tokens round-trip", async () => {
+    const zip = await buildZip([{ name: "maidata.txt", data: Buffer.from("&title=demo\n"), stored: false }]);
     expect(zip.subarray(0, 2).toString()).toBe("PK");
     process.env.SECRET_KEY = "test-secret-key-value";
     resetSettingsCache();

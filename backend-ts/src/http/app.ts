@@ -6,7 +6,6 @@ import { ApiError, errorBody, validationError } from "../core/errors.ts";
 import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
 import { hashPassword, verifyAndUpdatePassword, verifyPassword } from "../core/password.ts";
 import {
-  cookieHeader,
   ensureRoles,
   issueSession,
   loadUserByCode,
@@ -17,6 +16,8 @@ import {
   revokeRequestSession,
   setUserRoles,
 } from "../core/session.ts";
+import { setSessionCookie } from "./cookies.ts";
+import { jsonDecodeError } from "./jsonOffset.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import {
   hasAdminAccess,
@@ -41,12 +42,12 @@ import {
   registrationRetryAfter,
 } from "../modules/auth/rateLimit.ts";
 import { can, getPhaseStatus, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
-import { recordDomainEvent } from "../modules/realtime/outbox.ts";
+import { recordSources } from "../modules/realtime/outbox.ts";
 import { remainingRoutes } from "./remainingRoutes.ts";
 import { moreRoutes } from "./moreRoutes.ts";
 import { fastapiValidationDetail } from "./validation.ts";
 import { buildOpenApiDocument } from "../openapi/document.ts";
-import { phaseSchedule } from "./helpers.ts";
+import { phaseSchedule, serializeSong } from "./helpers.ts";
 import { gzipSync } from "node:zlib";
 
 const FRONTEND_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=300";
@@ -56,13 +57,7 @@ const ANONYMOUS_BOOTSTRAP_CACHE_CONTROL = "public, max-age=0, s-maxage=30, stale
 const ROBOTS_TXT_FALLBACK = "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin/\n";
 const LLMS_TXT_FALLBACK =
   "# www.przppz.club\n\nZPPZ Arena is an event platform for music chart submissions, draws, and interaction.\n";
-
-function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json", ...headers },
-  });
-}
+const rawJsonBodies = new WeakMap<Request, string>();
 
 function clientContext(request: Request): { ip: string; enforceIp: boolean } {
   const settings = getSettings();
@@ -141,41 +136,7 @@ function frontendDist(): string {
 }
 
 function contentTypeFor(path: string): string {
-  switch (extname(path).toLowerCase()) {
-    case ".js":
-    case ".mjs":
-      return "text/javascript; charset=utf-8";
-    case ".css":
-      return "text/css; charset=utf-8";
-    case ".html":
-      return "text/html; charset=utf-8";
-    case ".json":
-    case ".map":
-      return "application/json";
-    case ".svg":
-      return "image/svg+xml";
-    case ".png":
-      return "image/png";
-    case ".jpg":
-    case ".jpeg":
-      return "image/jpeg";
-    case ".webp":
-      return "image/webp";
-    case ".gif":
-      return "image/gif";
-    case ".ico":
-      return "image/x-icon";
-    case ".woff":
-      return "font/woff";
-    case ".woff2":
-      return "font/woff2";
-    case ".txt":
-      return "text/plain; charset=utf-8";
-    case ".webmanifest":
-      return "application/manifest+json";
-    default:
-      return "application/octet-stream";
-  }
+  return Bun.file(path).type || "application/octet-stream";
 }
 
 function fileResponse(path: string, headers: Record<string, string>, mediaType?: string): Response {
@@ -192,7 +153,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
   }
 
   const app = new Elysia()
-    .onError(({ error, code, set }) => {
+    .onError(async ({ error, code, set, request }) => {
       if (error instanceof ApiError) {
         set.status = error.status;
         if (error.headers) {
@@ -202,11 +163,13 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       }
       if (code === "VALIDATION" && error instanceof ValidationError) {
         set.status = 422;
-        return errorBody(fastapiValidationDetail(error));
+        return errorBody(fastapiValidationDetail(error, request));
       }
       if (code === "PARSE") {
         set.status = 422;
-        return errorBody([{ type: "json_invalid", loc: ["body"], msg: "JSON decode error", input: null }]);
+        const raw = rawJsonBodies.get(request) ?? "";
+        const decoded = jsonDecodeError(raw);
+        return errorBody([{ type: "json_invalid", loc: ["body", decoded.pos], msg: "JSON decode error", input: {}, ctx: { error: decoded.message } }]);
       }
       if (code === "NOT_FOUND") {
         set.status = 404;
@@ -238,7 +201,15 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       headers.set("vary", vary && !vary.includes("Accept-Encoding") ? `${vary}, Accept-Encoding` : vary || "Accept-Encoding");
       return new Response(gz, { status: response instanceof Response ? response.status : Number(set.status ?? 200), headers });
     })
-    .onRequest(({ request, set }) => {
+    .onRequest(async ({ request, set }) => {
+      const contentType = request.headers.get("content-type") ?? "";
+      if (contentType.includes("application/json")) {
+        try {
+          rawJsonBodies.set(request, await request.clone().text());
+        } catch {
+          rawJsonBodies.set(request, "");
+        }
+      }
       const host = (request.headers.get("host") ?? "").split(":")[0]?.toLowerCase();
       if (host === "przppz.club") {
         const url = new URL(request.url);
@@ -257,7 +228,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     .options("/*", () => new Response(null, { status: 204 }))
     .get("/health", () => ({ status: "ok" }))
     .get("/openapi.json", async () => buildOpenApiDocument())
-    .post("/api/v1/auth/register", async ({ request, set, body }) => {
+    .post("/api/v1/auth/register", async ({ request, set, body, cookie }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
       if (enforceIp) {
@@ -281,7 +252,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const fresh = loadUserWithRoles(db, user.id)!;
       const session = issueSession(db, fresh);
       set.status = 201;
-      set.headers["set-cookie"] = session.cookie;
+      setSessionCookie(cookie, session.token);
       return { user: userPayload(fresh) };
     }, {
       body: t.Object({
@@ -291,7 +262,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         identity: t.Optional(t.String()),
       }),
     })
-    .post("/api/v1/auth/login", async ({ request, set, body }) => {
+    .post("/api/v1/auth/login", async ({ request, set, body, cookie }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
       const userCode = body.user_code;
@@ -309,13 +280,13 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       if (!user.is_active) throw new ApiError(403, "账号已停用");
       clearLoginFailures(ip, userCode);
       const session = issueSession(db, user);
-      set.headers["set-cookie"] = session.cookie;
+      setSessionCookie(cookie, session.token);
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
     }, { body: t.Object({ user_code: t.String(), password: t.String() }) })
-    .post("/api/v1/auth/logout", ({ request, set }) => {
+    .post("/api/v1/auth/logout", ({ request, cookie }) => {
       const db = getDb();
       revokeRequestSession(db, request);
-      set.headers["set-cookie"] = cookieHeader(null);
+      setSessionCookie(cookie, null);
       return { message: "已退出登录" };
     })
     .get("/api/v1/auth/me", ({ request }) => {
@@ -421,7 +392,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         utcNowSqlite(),
         eventId,
       );
-      recordDomainEvent(db, "contest.updated", { event_id: eventId });
+      recordSources(db, "contest.updated", ["Event", "EventSetting"]);
       return eventRead(db, eventId);
     }, {
       body: t.Object({
@@ -466,15 +437,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const songs = db
         .query("SELECT * FROM songs WHERE event_id = ? AND submitted_by_id = ? ORDER BY created_at DESC")
         .all(eventId, user.id) as Array<Record<string, unknown>>;
-      return songs.map((song) => ({
-        id: song.id,
-        song_name: song.song_name,
-        artist: song.artist,
-        song_type: song.song_type,
-        remark: song.remark,
-        submitted_by: publicUserPayload(user),
-        created_at: formatNaiveJson(String(song.created_at)),
-      }));
+      return songs.map((song) => serializeSong(db, song));
     })
     .get("/api/v1/draw/results", ({ request }) => {
       const db = getDb();
@@ -484,19 +447,10 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         .all(user.id) as Array<Record<string, unknown>>;
       return rows.map((row) => {
         const song = db.query("SELECT * FROM songs WHERE id = ?").get(row.song_id as number) as Record<string, unknown>;
-        const submitter = loadUserWithRoles(db, song.submitted_by_id as number)!;
         return {
           id: row.id,
           assigned_to: publicUserPayload(user),
-          song: {
-            id: song.id,
-            song_name: song.song_name,
-            artist: song.artist,
-            song_type: song.song_type,
-            remark: song.remark,
-            submitted_by: publicUserPayload(submitter),
-            created_at: formatNaiveJson(String(song.created_at)),
-          },
+          song: serializeSong(db, song),
           status: row.status,
           draw_kind: row.draw_kind,
           replaces_assignment_id: row.replaces_assignment_id,
@@ -536,7 +490,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     .use(moreRoutes)
     .get("/*", ({ path, set }) => {
       if (path.startsWith("/api/")) {
-        set.status = 404;
+        set.status = 200;
         return errorBody("Not found");
       }
       const index = resolve(frontendDist(), "index.html");

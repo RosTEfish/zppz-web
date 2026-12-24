@@ -311,7 +311,7 @@ export async function buildPublicPackage(target: string, files: Record<string, s
     entries.push({ name, data, stored: name !== "maidata.txt" });
   }
   mkdirSync(join(target, ".."), { recursive: true });
-  writeFileSync(target, buildZip(entries));
+  writeFileSync(target, await buildZip(entries));
 }
 
 export function withTempDir<T>(prefix: string, fn: (dir: string) => T): T {

@@ -9,6 +9,7 @@ import { hashToken } from "../../core/session.ts";
 import { utcIso, utcNowSqlite } from "../../core/time.ts";
 import { getDb } from "../../db/client.ts";
 import { currentEventId } from "../../http/helpers.ts";
+import { can, getPhaseStatus } from "../events/phasePolicy.ts";
 import { getObjectStore } from "../storage/objectStorage.ts";
 
 const SUPPORTED_EVENTS = ["chart.published", "chart.updated"];
@@ -293,9 +294,9 @@ export async function materializePublicationEvents(): Promise<number> {
   const db = getDb();
   const eventId = currentEventId(db);
   const event = db.query("SELECT * FROM events WHERE id = ?").get(eventId) as Record<string, unknown>;
-  const publicOnly = !["submission_buffer", "guess"].includes(String((db.query("SELECT manual_phase, phase_mode FROM event_settings WHERE event_id = ?").get(eventId) as { manual_phase: string | null; phase_mode: string } | null)?.manual_phase ?? ""));
+  const publicOnly = !can(getPhaseStatus(db), "normal_submission_public");
   const charts = db.query("SELECT * FROM guess_charts WHERE event_id = ? ORDER BY id").all(eventId) as Array<Record<string, unknown>>;
-  const visible = charts.filter((chart) => !publicOnly || ["admin", "j", "exhibition"].includes(String(chart.source_submission_type)) || true);
+  const visible = charts.filter((chart) => !publicOnly || ["admin", "j", "exhibition"].includes(String(chart.source_submission_type)));
   const grouped = new Map<string, Array<Record<string, unknown>>>();
   for (const chart of visible) {
     const key = `${chart.source_submission_type}:${chart.source_submission_id ?? chart.id}`;
@@ -336,7 +337,7 @@ export async function materializePublicationEvents(): Promise<number> {
     db.query(
       "INSERT INTO webhook_events (id, event_id, event_type, source_type, source_id, revision, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     ).run(eventUid, eventId, eventType, sourceType, sourceId, revision, JSON.stringify(payload), now, now);
-    await snapshotCover(db, eventUid, String(first.cover_path ?? ""));
+    await snapshotCover(db, eventUid, String(rows.find((row) => row.cover_path)?.cover_path ?? ""));
     if (state) {
       db.query("UPDATE chart_publication_states SET revision=?, fingerprint=?, source_version=?, snapshot_json=?, last_published_at=?, updated_at=? WHERE id=?").run(
         revision,

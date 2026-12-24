@@ -33,7 +33,7 @@ async function setup() {
 
 async function chartZip(title: string): Promise<Buffer> {
   const cover = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#2374d8" } }).png().toBuffer();
-  return buildZip([
+  return await buildZip([
     { name: "folder/maidata.txt", data: Buffer.from(`&title=${title}\n&artist=Artist\n&lv_4=13\n&inote_4=(120){1},\n`), stored: false },
     { name: "folder/bg.png", data: cover, stored: true },
     { name: "folder/track.mp3", data: TRACK_MP3, stored: true },

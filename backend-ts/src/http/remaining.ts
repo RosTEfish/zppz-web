@@ -92,5 +92,5 @@ export async function chartZip(db: ReturnType<typeof getDb>, charts: Array<Recor
     }
   }
   if (missing.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(`缺少谱面：${missing.join(", ")}`), stored: false });
-  return zipResponse(buildZip(entries), fileName);
+  return zipResponse(await buildZip(entries), fileName);
 }

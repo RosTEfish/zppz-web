@@ -3,7 +3,7 @@ import { ApiError } from "../../core/errors.ts";
 import { SONG_POOL_IDENTITIES } from "../../core/roles.ts";
 import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
 import { can, getPhaseStatus } from "../events/phasePolicy.ts";
-import { recordDomainEvent } from "../realtime/outbox.ts";
+import { recordSources } from "../realtime/outbox.ts";
 import { currentEventId } from "../../http/helpers.ts";
 
 const DRAW_CATEGORIES = ["A", "B", "C"];
@@ -135,7 +135,7 @@ export function runDraw(db: Database, allowRedraw = true) {
       "INSERT INTO draw_assignments (event_id, assigned_to_id, song_id, status, draw_kind, created_at, updated_at) VALUES (?, ?, ?, 'active', 'initial', ?, ?)",
     ).run(eventId, userId, slotToSong.get(slotIndex)!, now, now);
   }
-  recordDomainEvent(db, "draw.reveal", { event_id: eventId });
+  recordSources(db, "draw.reveal", ["DrawAssignment"]);
   return getDrawResults(db);
 }
 

@@ -5,27 +5,27 @@ const ARCHIVE_UPLOAD_EXTENSIONS = new Set(["zip", "7z", "rar"]);
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 export const DEV_SECRET_DEFAULTS = new Set(["dev-only-secret-key-do-not-use-in-production"]);
 
-function loadDotEnv(): void {
-  const candidates = [resolve(process.cwd(), ".env"), resolve(process.cwd(), "../.env")];
-  for (const path of candidates) {
-    if (!existsSync(path)) continue;
-    const text = readFileSync(path, "utf8");
-    for (const rawLine of text.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith("#") || !line.includes("=")) continue;
-      const eq = line.indexOf("=");
-      const key = line.slice(0, eq).trim();
-      let value = line.slice(eq + 1).trim();
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-        value = value.slice(1, -1);
-      }
-      if (process.env[key] === undefined) process.env[key] = value;
+function loadParentDotEnv(): void {
+  // Bun already loads `.env` from the process working directory. When the app is
+  // started from backend-ts, a repository-root `.env` is otherwise invisible.
+  if (existsSync(resolve(process.cwd(), ".env"))) return;
+  const path = resolve(process.cwd(), "../.env");
+  if (!existsSync(path)) return;
+  const text = readFileSync(path, "utf8");
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || !line.includes("=")) continue;
+    const eq = line.indexOf("=");
+    const key = line.slice(0, eq).trim();
+    let value = line.slice(eq + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
     }
-    break;
+    if (process.env[key] === undefined) process.env[key] = value;
   }
 }
 
-loadDotEnv();
+loadParentDotEnv();
 
 function env(name: string, fallback = ""): string {
   return (process.env[name] ?? fallback).trim();
