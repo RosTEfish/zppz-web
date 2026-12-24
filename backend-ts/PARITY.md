@@ -21,6 +21,7 @@ already matches and what remains before a runtime switch.
 - `manage` set-owner, storage-check, preview-check, worker-check, worker-recover, migrate-extracted-charts
 - Banlist workbook seed during prepare
 - Bundled asset sync, including background WebP conversion and cover thumbnails
+- Guess and archive chart downloads, including public versus original ZIP contents and Python download names
 - Local and R2 object storage adapters, signed preview tokens, ZIP downloads through JSZip
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
 - maidata normalization, audio duration via `music-metadata`, and MP3 acceptance via `jamp3` frame and Xing/Info checks that follow mutagen's sync rules, 7z/zip/rar extraction through the official `7z` CLI
@@ -86,8 +87,7 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
-- Python preview-manifest requests return `processing` and finish in a background task. Bun builds the bundle before responding, so the first response can already be `ready` or `failed`.
-- Single guess and archive chart downloads on Bun still wrap the public package in an outer ZIP. Python returns the chart ZIP itself through `FileResponse`.
+- JSZip writes ZIP version needed `10` and version made by `0x031E`. Python `zipfile` writes version needed `20` and version made by `0x0314`. JSZip has no option for those header fields, and this tree does not add a custom ZIP writer to rewrite them. Member data, compression, timestamps, and external attributes still match.
 - Uvicorn `server` and CORS `Vary: Origin` headers are omitted. They identify the Python process and are unused by the same-origin SPA and uncached nginx `/api/` proxy.
 - OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
 - Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
@@ -98,7 +98,7 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 - `$bcrypt-sha256$` password verification stays custom. `Bun.password` does not verify Passlib's bcrypt-sha256 hashes. Ordinary bcrypt is verified with `Bun.password` only after that prefix check.
 - Session cookie reads stay in `extractToken` so the Bearer fallback remains available when the cookie is absent. Cookie writes use Elysia.
 - A parent `.env` is still read when the process starts from `backend-ts` and the working directory has no `.env`. Bun loads only the working-directory file.
-- CORS and the apex redirect stay in `onRequest`. Core Elysia does not ship the Python CORSMiddleware contract, and `@elysiajs/cors` is not part of this tree.
+- CORS and the apex redirect stay in `onRequest`. `@elysiajs/cors` 1.4.3 can set origins, credentials, methods, and `maxAge`, but its preflight handler always returns 204 with an empty body, adds allow-methods and allow-headers on simple responses, answers a disallowed preflight with 204, and answers OPTIONS without Origin with 204. Starlette returns 200 `OK`, omits those simple-response CORS method headers, returns 400 `Disallowed CORS origin`, and lets OPTIONS without Origin fall through to 405. The plugin cannot express that contract, so CORS stays configured in `onRequest` to match Starlette.
 - Static file serving stays custom so cache headers, gzip skipping, and the SPA fallback match the current frontend hosting behavior. `@elysiajs/static` is not used.
 - Response gzip stays custom so JSON bodies of at least 512 bytes use level 5, matching the current Python responses.
 - Comma-separated download `ids` stay in `parseCsvIds`. That query format is contest-specific, not a TypeBox scalar.
@@ -116,7 +116,9 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 - Song create and update treat omitted `song_type` as `"A"`, matching FastAPI `SongCreate`.
 - Stored SQLite timestamps keep their microsecond text when read back. New `created_at` and session-expiry writes use Bun `Temporal` microseconds, matching Python's six-digit text.
 - Deprecated multipart routes stay in the OpenAPI export because main's FastAPI document already includes them.
-- JSZip stores already-compressed media and deflates text. `createFolders: false` keeps directory entries out of download archives, matching Python `zipfile`. Download archives also use local ZIP timestamps and Unix mode `0644`. JSZip writes those timestamps from UTC getters, so the builder passes a Date whose UTC fields are the local wall time.
-- Submission and other `FileResponse` downloads use Starlette's Content-Disposition: `attachment; filename="chart.zip"` for ASCII names. Batch ZIP downloads keep Python's streaming `filename` plus `filename*` form.
+- JSZip stores already-compressed media and deflates text. `createFolders: false` keeps directory entries out of download archives, matching Python `zipfile`. Download archives also use local ZIP timestamps. Written members use Unix mode `0644`. Public `maidata.txt` is written the way Python `ZipFile.writestr` does, so its external attribute is `25165824`. JSZip writes those timestamps from UTC getters, so the builder passes a Date whose UTC fields are the local wall time.
+- Guess single downloads return the public package and archive single downloads return the original nested package. Batch inner names use `{id}_{title}_{level}_{自选|非自选}_{file}`. Download metadata includes `file_name`, `file_size`, and `files: []`.
+- Submission and other `FileResponse` downloads use Starlette's Content-Disposition: `attachment; filename="chart.zip"` for ASCII names. Batch ZIP downloads keep Python's streaming `filename` plus `filename*` form. File responses also send `accept-ranges`, `last-modified`, and `etag`, and honor a single byte range.
+- Preview manifest requests create a `processing` bundle and finish in the background. With `PREVIEW_ENABLED=false`, the first response is `processing` / `预览素材准备中`, then `failed` / `预览素材生成失败，请重新生成`. The stored `error_code` is `preview_build_failed`.
 - Preview `source_version` is the first 16 hex characters of SHA-256 over the stored chart path. The frontend uses that value only as a preview reload key. Two servers produce the same version for the same stored path; independently stored charts can differ because the paths differ.
 - `server` and `Vary: Origin` stay unmatched. `server: uvicorn` identifies the Python process. The SPA calls the API on the same origin, and nginx does not cache `/api/` responses, so those headers are not part of the frontend or cache contract.

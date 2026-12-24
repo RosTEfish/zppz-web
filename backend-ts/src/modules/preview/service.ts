@@ -9,41 +9,71 @@ import { getObjectStore, materializedObject } from "../storage/objectStorage.ts"
 import { extractAllArchiveMembers, prepareArchive } from "../guessGame/importer.ts";
 import { signPreviewToken } from "./tokens.ts";
 
-export async function ensurePreviewBundle(
+function loadBundle(db: Database, options: { eventId: number; sourceType: string; sourceId: number }) {
+  return db
+    .query("SELECT * FROM preview_bundles WHERE event_id = ? AND source_type = ? AND source_id = ?")
+    .get(options.eventId, options.sourceType, options.sourceId) as Record<string, unknown> | null;
+}
+
+function createProcessingBundle(
   db: Database,
   options: { eventId: number; sourceType: string; sourceId: number; sourceStoragePath: string; force?: boolean },
 ) {
-  const existing = db
-    .query("SELECT * FROM preview_bundles WHERE event_id = ? AND source_type = ? AND source_id = ?")
-    .get(options.eventId, options.sourceType, options.sourceId) as Record<string, unknown> | null;
+  const existing = loadBundle(db, options);
+  const shouldBuild = Boolean(options.force) || !existing || existing.source_storage_path !== options.sourceStoragePath;
   const now = utcNowSqlite();
-  if (existing && !options.force && existing.status === "ready" && existing.source_storage_path === options.sourceStoragePath) {
-    return existing;
-  }
   if (!existing) {
     db.query(
       `INSERT INTO preview_bundles (event_id, source_type, source_id, source_storage_path, status, video_status, video_error_message, error_code, error_message, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'processing', 'none', '', '', '', ?, ?)`,
     ).run(options.eventId, options.sourceType, options.sourceId, options.sourceStoragePath, now, now);
-  } else {
-    db.query("UPDATE preview_bundles SET status = 'processing', source_storage_path = ?, error_message = '', updated_at = ? WHERE id = ?").run(
-      options.sourceStoragePath,
-      now,
-      existing.id,
-    );
-  }
-  if (!getSettings().previewEnabled) {
+  } else if (shouldBuild) {
     db.query(
-      "UPDATE preview_bundles SET status = 'failed', error_message = ?, maidata_key = NULL, track_key = NULL, background_key = NULL, video_key = NULL, maidata_mime = NULL, track_mime = NULL, background_mime = NULL, video_mime = NULL, updated_at = ? WHERE event_id = ? AND source_type = ? AND source_id = ?",
-    ).run("预览素材生成失败，请重新生成", utcNowSqlite(), options.eventId, options.sourceType, options.sourceId);
-    return db
-      .query("SELECT * FROM preview_bundles WHERE event_id = ? AND source_type = ? AND source_id = ?")
-      .get(options.eventId, options.sourceType, options.sourceId) as Record<string, unknown>;
+      "UPDATE preview_bundles SET status = 'processing', source_storage_path = ?, video_status = 'none', video_error_message = '', error_code = '', error_message = '', updated_at = ? WHERE id = ?",
+    ).run(options.sourceStoragePath, now, existing.id);
+  }
+  return { bundle: loadBundle(db, options)!, shouldBuild };
+}
+
+async function failPreview(db: Database, options: { eventId: number; sourceType: string; sourceId: number }, message: string) {
+  db.query(
+    "UPDATE preview_bundles SET status = 'failed', error_code = ?, error_message = ?, maidata_key = NULL, track_key = NULL, background_key = NULL, video_key = NULL, maidata_mime = NULL, track_mime = NULL, background_mime = NULL, video_mime = NULL, updated_at = ? WHERE event_id = ? AND source_type = ? AND source_id = ?",
+  ).run("preview_build_failed", message, utcNowSqlite(), options.eventId, options.sourceType, options.sourceId);
+}
+
+async function rebuildPreview(
+  db: Database,
+  options: { eventId: number; sourceType: string; sourceId: number; sourceStoragePath: string },
+) {
+  if (!getSettings().previewEnabled) {
+    await failPreview(db, options, "预览素材生成失败，请重新生成");
+    return;
   }
   await buildPreview(db, options);
-  return db
-    .query("SELECT * FROM preview_bundles WHERE event_id = ? AND source_type = ? AND source_id = ?")
-    .get(options.eventId, options.sourceType, options.sourceId) as Record<string, unknown>;
+}
+
+export function preparePreviewManifest(
+  db: Database,
+  options: { eventId: number; sourceType: string; sourceId: number; sourceStoragePath: string; force?: boolean },
+) {
+  const { bundle, shouldBuild } = createProcessingBundle(db, options);
+  if (shouldBuild) {
+    setTimeout(() => {
+      void rebuildPreview(db, options);
+    }, 0);
+  }
+  return bundle;
+}
+
+export async function ensurePreviewBundle(
+  db: Database,
+  options: { eventId: number; sourceType: string; sourceId: number; sourceStoragePath: string; force?: boolean },
+) {
+  const { shouldBuild } = createProcessingBundle(db, options);
+  if (shouldBuild || loadBundle(db, options)?.status === "processing") {
+    await rebuildPreview(db, options);
+  }
+  return loadBundle(db, options)!;
 }
 
 async function buildPreview(
@@ -108,7 +138,8 @@ async function buildPreview(
       options.sourceId,
     );
   } catch (error) {
-    db.query("UPDATE preview_bundles SET status = 'failed', error_message = ?, updated_at = ? WHERE event_id = ? AND source_type = ? AND source_id = ?").run(
+    db.query("UPDATE preview_bundles SET status = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE event_id = ? AND source_type = ? AND source_id = ?").run(
+      "preview_build_failed",
       String(error instanceof Error ? error.message : error).slice(0, 500),
       utcNowSqlite(),
       options.eventId,

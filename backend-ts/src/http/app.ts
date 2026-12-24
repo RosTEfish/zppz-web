@@ -49,6 +49,7 @@ import { fastapiValidationDetail } from "./validation.ts";
 import { buildOpenApiDocument } from "../openapi/document.ts";
 import { phaseSchedule, serializeSong } from "./helpers.ts";
 import { gzipSync } from "node:zlib";
+import { fileStatHeaders, rangedFileResponse } from "../modules/storage/downloads.ts";
 
 const FRONTEND_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=300";
 const TEXT_RESOURCE_CACHE_CONTROL = "public, max-age=300";
@@ -179,7 +180,50 @@ function contentTypeFor(path: string): string {
 
 function fileResponse(path: string, headers: Record<string, string>, mediaType?: string): Response {
   const bytes = readFileSync(path);
-  return new Response(bytes, { headers: { "content-type": mediaType ?? contentTypeFor(path), ...headers } });
+  return new Response(bytes, { headers: { ...fileStatHeaders(path), "content-type": mediaType ?? contentTypeFor(path), ...headers } });
+}
+
+const CORS_METHODS = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY";
+let registeredRoutes: Array<{ method: string; path: string }> = [];
+
+function allowedMethods(path: string): string {
+  const requestParts = path.split("/");
+  const methods = new Set<string>();
+  for (const route of registeredRoutes) {
+    if (route.method === "OPTIONS") continue;
+    const routeParts = route.path.split("/");
+    const wildcard = route.path.endsWith("/*");
+    if (!wildcard && routeParts.length !== requestParts.length) continue;
+    const matched = routeParts.every((part, index) => {
+      if (part === "*") return true;
+      if (part.startsWith(":")) return Boolean(requestParts[index]);
+      return part === requestParts[index];
+    });
+    if (matched) methods.add(route.method);
+  }
+  return [...methods].sort().join(", ") || "GET";
+}
+
+function corsPreflight(request: Request, origins: string[]): Response | null {
+  const origin = request.headers.get("origin");
+  const requestedMethod = request.headers.get("access-control-request-method");
+  if (request.method !== "OPTIONS" || !origin || !requestedMethod) return null;
+  const headers: Record<string, string> = {
+    "access-control-allow-methods": CORS_METHODS,
+    "access-control-max-age": "600",
+    "access-control-allow-credentials": "true",
+    "content-type": "text/plain; charset=utf-8",
+  };
+  const requestedHeaders = request.headers.get("access-control-request-headers");
+  if (requestedHeaders) headers["access-control-allow-headers"] = requestedHeaders;
+  if (origins.includes(origin) && CORS_METHODS.split(", ").includes(requestedMethod)) {
+    headers["access-control-allow-origin"] = origin;
+    return new Response("OK", { status: 200, headers });
+  }
+  const failures = [];
+  if (!origins.includes(origin)) failures.push("origin");
+  if (!CORS_METHODS.split(", ").includes(requestedMethod)) failures.push("method");
+  return new Response(`Disallowed CORS ${failures.join(", ")}`, { status: 400, headers });
 }
 
 export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
@@ -235,17 +279,31 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     })
     .onAfterHandle(async ({ request, response, set }) => {
       if (!response) return;
+      let current = response;
+      if (current instanceof Response) {
+        const ranged = await rangedFileResponse(request, current.clone());
+        if (ranged) return ranged;
+      }
+      const origin = request.headers.get("origin");
+      if (origin && settings.corsOrigins.includes(origin) && current instanceof Response && !current.headers.get("access-control-allow-origin")) {
+        const headers = new Headers(current.headers);
+        headers.set("access-control-allow-origin", origin);
+        headers.set("access-control-allow-credentials", "true");
+        current = new Response(current.body, { status: current.status, headers });
+      }
       const accept = request.headers.get("accept-encoding") ?? "";
-      if (!accept.includes("gzip")) return;
-      if (set.headers["content-encoding"] || (response instanceof Response && response.headers.get("content-encoding"))) return;
-      const type = String(set.headers["content-type"] ?? (response instanceof Response ? response.headers.get("content-type") : "application/json") ?? "");
-      if (type.includes("text/event-stream") || type.includes("zip") || type.includes("image/") || type.includes("audio/") || type.includes("video/") || type.includes("javascript") || type.includes("text/css") || type.includes("font/")) return;
+      if (!accept.includes("gzip")) return current === response ? undefined : current;
+      if (set.headers["content-encoding"] || (current instanceof Response && current.headers.get("content-encoding"))) return current === response ? undefined : current;
+      const type = String(set.headers["content-type"] ?? (current instanceof Response ? current.headers.get("content-type") : "application/json") ?? "");
+      if (type.includes("text/event-stream") || type.includes("zip") || type.includes("image/") || type.includes("audio/") || type.includes("video/") || type.includes("javascript") || type.includes("text/css") || type.includes("font/")) {
+        return current === response ? undefined : current;
+      }
       let body: string | null = null;
-      const headers = new Headers(response instanceof Response ? response.headers : undefined);
-      if (typeof response === "string") body = response;
-      else if (response instanceof Response) body = await response.clone().text();
-      else body = JSON.stringify(response);
-      if (body == null || Buffer.byteLength(body) < 512) return;
+      const headers = new Headers(current instanceof Response ? current.headers : undefined);
+      if (typeof current === "string") body = current;
+      else if (current instanceof Response) body = await current.clone().text();
+      else body = JSON.stringify(current);
+      if (body == null || Buffer.byteLength(body) < 512) return current === response ? undefined : current;
       const gz = gzipSync(body, { level: 5 });
       for (const [key, value] of Object.entries(set.headers)) {
         if (value != null) headers.set(key, String(value));
@@ -254,7 +312,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       headers.set("content-type", type || "application/json");
       const vary = headers.get("vary");
       headers.set("vary", vary && !vary.includes("Accept-Encoding") ? `${vary}, Accept-Encoding` : vary || "Accept-Encoding");
-      return new Response(gz, { status: response instanceof Response ? response.status : Number(set.status ?? 200), headers });
+      return new Response(gz, { status: current instanceof Response ? current.status : Number(set.status ?? 200), headers });
     })
     .onRequest(async ({ request, set }) => {
       const contentType = request.headers.get("content-type") ?? "";
@@ -272,15 +330,20 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         set.headers.location = `https://www.przppz.club${url.pathname}${url.search}`;
         return "redirect";
       }
+      const preflight = corsPreflight(request, settings.corsOrigins);
+      if (preflight) return preflight;
+      if (request.method === "OPTIONS") {
+        return new Response(JSON.stringify(errorBody("Method Not Allowed")), {
+          status: 405,
+          headers: { "content-type": "application/json", allow: allowedMethods(new URL(request.url).pathname) },
+        });
+      }
       const origin = request.headers.get("origin");
       if (origin && settings.corsOrigins.includes(origin)) {
         set.headers["access-control-allow-origin"] = origin;
         set.headers["access-control-allow-credentials"] = "true";
-        set.headers["access-control-allow-methods"] = "*";
-        set.headers["access-control-allow-headers"] = "*";
       }
     })
-    .options("/*", () => new Response(null, { status: 204 }))
     .get("/health", () => ({ status: "ok" }))
     .get("/openapi.json", async () => buildOpenApiDocument())
     .post("/api/v1/auth/register", async ({ request, set, body, cookie }) => {
@@ -553,5 +616,6 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       return { message: "Frontend build not found. Run `cd frontend && bun run build`." };
     });
 
+  registeredRoutes = app.routes.map((route) => ({ method: String(route.method), path: String(route.path) }));
   return app;
 }

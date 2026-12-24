@@ -54,6 +54,46 @@ function pngCover(): Buffer {
   );
 }
 
+function zipMembers(bytes: Buffer): Array<{ name: string; externalAttr: number }> {
+  const members: Array<{ name: string; externalAttr: number }> = [];
+  let offset = 0;
+  while (offset + 46 <= bytes.length) {
+    if (bytes.readUInt32LE(offset) !== 0x02014b50) {
+      offset += 1;
+      continue;
+    }
+    const nameLen = bytes.readUInt16LE(offset + 28);
+    const extraLen = bytes.readUInt16LE(offset + 30);
+    const commentLen = bytes.readUInt16LE(offset + 32);
+    members.push({
+      name: bytes.subarray(offset + 46, offset + 46 + nameLen).toString("utf8"),
+      externalAttr: bytes.readUInt32LE(offset + 38),
+    });
+    offset += 46 + nameLen + extraLen + commentLen;
+  }
+  return members;
+}
+
+async function uploadChart(app: ReturnType<typeof createApp>, db: ReturnType<typeof openDatabase>, cookie: string, title: string, fileName = "chart.zip") {
+  const created = await app.handle(
+    new Request("http://localhost/api/v1/song-pool/me", {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie },
+      body: JSON.stringify({ song_name: `${title} Song`, artist: "Artist", song_type: "A" }),
+    }),
+  );
+  expect(created.status).toBe(200);
+  const song = (await created.json()) as { id: number };
+  await setPhase(db, "submission_1");
+  const form = new FormData();
+  form.append("song_id", String(song.id));
+  form.append("track", "normal");
+  form.append("file", new File([await archiveBytes(title)], fileName, { type: "application/zip" }));
+  const uploaded = await app.handle(new Request("http://localhost/api/v1/submissions", { method: "POST", headers: { cookie }, body: form }));
+  expect(uploaded.status).toBe(200);
+  return (await uploaded.json()) as { id: number };
+}
+
 async function archiveBytes(title: string): Promise<Buffer> {
   const zip = new JSZip();
   zip.file("nested/maidata.txt", `&title=${title}\n&artist=Artist\n&lv_4=13\n&inote_4=(120){1},\n`);
@@ -575,10 +615,28 @@ describe("python parity contracts", () => {
     const disabled = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/preview-manifest`, { headers: { cookie } }));
     expect(disabled.status).toBe(200);
     expect(await disabled.json()).toMatchObject({
+      status: "processing",
+      message: "预览素材准备中",
+      assets: null,
+    });
+    let failed: { status: string; message: string; assets: unknown } | null = null;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await Bun.sleep(100);
+      const polled = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/preview-manifest`, { headers: { cookie } }));
+      const payload = (await polled.json()) as { status: string; message: string; assets: unknown };
+      if (payload.status !== "processing") {
+        failed = payload;
+        break;
+      }
+    }
+    expect(failed).toMatchObject({
       status: "failed",
       message: "预览素材生成失败，请重新生成",
       assets: null,
     });
+    expect((db.query("SELECT error_code FROM preview_bundles WHERE source_type = 'submission' AND source_id = ?").get(submission.id) as { error_code: string }).error_code).toBe(
+      "preview_build_failed",
+    );
 
     const enabledForm = new FormData();
     enabledForm.append("song_id", String(enabledSong.id));
@@ -612,5 +670,152 @@ describe("python parity contracts", () => {
     const asset = await app.handle(new Request(manifest.assets.maidata_url));
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(asset.headers.get("accept-ranges")).toBe("bytes");
+    expect(asset.headers.get("last-modified")).toMatch(/GMT$/);
+    expect(asset.headers.get("etag")).toMatch(/^"[0-9a-f]{32}"$/);
+    const ranged = await app.handle(new Request(manifest.assets.maidata_url, { headers: { range: "bytes=0-3" } }));
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get("content-range")).toMatch(/^bytes 0-3\//);
+    expect((await ranged.arrayBuffer()).byteLength).toBe(4);
+  });
+
+  test("guess and archive chart downloads match Python packages and metadata", async () => {
+    const { app, db } = await withApp();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "download-user", qq_id: "10006", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "Valid");
+    await setPhase(db, "guess");
+    const chart = db.query("SELECT id, title, level, is_self_selected FROM guess_charts WHERE source_submission_id = ?").get(submission.id) as {
+      id: number;
+      title: string;
+      level: string;
+      is_self_selected: number;
+    };
+    expect(chart.title).toBe("Valid");
+    expect(chart.level).toBe("13");
+    expect(chart.is_self_selected).toBe(0);
+
+    const guessName = "Valid_13_非自选_chart-package.zip";
+    const guessDownload = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/${chart.id}/download`));
+    expect(guessDownload.status).toBe(200);
+    expect(guessDownload.headers.get("content-disposition")).toBe(`attachment; filename*=utf-8''Valid_13_%E9%9D%9E%E8%87%AA%E9%80%89_chart-package.zip`);
+    const guessBytes = Buffer.from(await guessDownload.arrayBuffer());
+    const guessZip = await JSZip.loadAsync(guessBytes);
+    expect(Object.keys(guessZip.files).sort()).toEqual(["bg.png", "maidata.txt", "track.mp3"]);
+    expect(zipMembers(guessBytes).find((member) => member.name === "maidata.txt")?.externalAttr).toBe(25165824);
+    expect(guessDownload.headers.get("accept-ranges")).toBe("bytes");
+    expect(guessDownload.headers.get("etag")).toMatch(/^"[0-9a-f]{32}"$/);
+
+    const guessMeta = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/${chart.id}/download-metadata`));
+    expect(await guessMeta.json()).toEqual({
+      download_url: `/api/v1/guess-game/charts/${chart.id}/download`,
+      file_name: guessName,
+      file_size: guessBytes.length,
+      files: [],
+    });
+
+    const guessBatch = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}`));
+    expect(guessBatch.status).toBe(200);
+    const guessBatchZip = await JSZip.loadAsync(Buffer.from(await guessBatch.arrayBuffer()));
+    const guessInnerName = `${chart.id}_Valid_13_非自选_chart-package.zip`;
+    expect(Object.keys(guessBatchZip.files)).toContain(guessInnerName);
+    const guessInner = Buffer.from(await guessBatchZip.file(guessInnerName)!.async("uint8array"));
+    expect(zipMembers(guessInner).find((member) => member.name === "maidata.txt")?.externalAttr).toBe(25165824);
+
+    db.query("UPDATE events SET is_current = 0 WHERE is_current = 1").run();
+    const now = "2026-01-02 03:04:05.000000";
+    db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES ('Next', 'zppz-next', 1, ?, ?)").run(now, now);
+
+    const archiveName = "Valid_13_非自选_chart.zip";
+    const archiveDownload = await app.handle(new Request(`http://localhost/api/v1/guess-archive/charts/${chart.id}/download`));
+    expect(archiveDownload.status).toBe(200);
+    expect(archiveDownload.headers.get("content-disposition")).toBe(`attachment; filename*=utf-8''Valid_13_%E9%9D%9E%E8%87%AA%E9%80%89_chart.zip`);
+    const archiveBytes = Buffer.from(await archiveDownload.arrayBuffer());
+    const archiveZip = await JSZip.loadAsync(archiveBytes);
+    expect(Object.keys(archiveZip.files).sort()).toEqual(["nested/bg.png", "nested/maidata.txt", "nested/track.mp3"]);
+
+    const archiveMeta = await app.handle(new Request(`http://localhost/api/v1/guess-archive/charts/${chart.id}/download-metadata`));
+    expect(await archiveMeta.json()).toEqual({
+      download_url: `/api/v1/guess-archive/charts/${chart.id}/download`,
+      file_name: archiveName,
+      file_size: archiveBytes.length,
+      files: [],
+    });
+
+    const archiveBatch = await app.handle(new Request(`http://localhost/api/v1/guess-archive/charts/download.zip?ids=${chart.id}`));
+    expect(archiveBatch.status).toBe(200);
+    const archiveBatchZip = await JSZip.loadAsync(Buffer.from(await archiveBatch.arrayBuffer()));
+    const archiveInnerName = `${chart.id}_Valid_13_非自选_chart.zip`;
+    expect(Object.keys(archiveBatchZip.files)).toContain(archiveInnerName);
+    const archiveInner = await JSZip.loadAsync(Buffer.from(await archiveBatchZip.file(archiveInnerName)!.async("uint8array")));
+    expect(Object.keys(archiveInner.files).sort()).toEqual(["nested/bg.png", "nested/maidata.txt", "nested/track.mp3"]);
+  });
+
+  test("CORS and OPTIONS match Starlette CORSMiddleware", async () => {
+    const { app } = await withApp();
+    const allowed = "http://localhost:3000";
+    const simple = await app.handle(new Request("http://localhost/health", { headers: { origin: allowed } }));
+    expect(simple.status).toBe(200);
+    expect(simple.headers.get("access-control-allow-origin")).toBe(allowed);
+    expect(simple.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(simple.headers.get("access-control-allow-methods")).toBeNull();
+    expect(simple.headers.get("access-control-allow-headers")).toBeNull();
+
+    const preflight = await app.handle(
+      new Request("http://localhost/health", {
+        method: "OPTIONS",
+        headers: { origin: allowed, "access-control-request-method": "GET" },
+      }),
+    );
+    expect(preflight.status).toBe(200);
+    expect(preflight.headers.get("access-control-allow-methods")).toBe("DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY");
+    expect(preflight.headers.get("access-control-max-age")).toBe("600");
+    expect(preflight.headers.get("content-type")).toBe("text/plain; charset=utf-8");
+    expect(await preflight.text()).toBe("OK");
+
+    const denied = await app.handle(
+      new Request("http://localhost/health", {
+        method: "OPTIONS",
+        headers: { origin: "http://evil.example", "access-control-request-method": "GET" },
+      }),
+    );
+    expect(denied.status).toBe(400);
+    expect(await denied.text()).toBe("Disallowed CORS origin");
+
+    const options = await app.handle(new Request("http://localhost/health", { method: "OPTIONS" }));
+    expect(options.status).toBe(405);
+    expect(options.headers.get("allow")).toBe("GET");
+    expect(options.headers.get("content-type")).toBe("application/json");
+    expect(await options.json()).toEqual({ detail: "Method Not Allowed" });
+  });
+
+  test("submission file downloads include Starlette validators", async () => {
+    const { app, db } = await withApp();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "file-user", qq_id: "10007", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "FileHeaders");
+    const download = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/download`, { headers: { cookie } }));
+    expect(download.status).toBe(200);
+    expect(download.headers.get("content-disposition")).toBe('attachment; filename="chart.zip"');
+    expect(download.headers.get("accept-ranges")).toBe("bytes");
+    expect(download.headers.get("last-modified")).toMatch(/GMT$/);
+    expect(download.headers.get("etag")).toMatch(/^"[0-9a-f]{32}"$/);
+    const ranged = await app.handle(
+      new Request(`http://localhost/api/v1/submissions/${submission.id}/download`, { headers: { cookie, range: "bytes=0-9" } }),
+    );
+    expect(ranged.status).toBe(206);
+    expect((await ranged.arrayBuffer()).byteLength).toBe(10);
   });
 });

@@ -21,7 +21,7 @@ import { completeLegacyUpload, formFlag } from "../modules/submissions/legacyUpl
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import { buildZip, fileDownloadResponse, parseCsvIds, requireDownloadToken, zipResponse } from "./zipHelpers.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
-import { ensurePreviewBundle, manifestPayload } from "../modules/preview/service.ts";
+import { manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { parseLocalAssetToken } from "../modules/preview/tokens.ts";
 import {
   cancelSubscription,
@@ -37,7 +37,7 @@ import {
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
 import { isExtractedStorage, loadManifest, materializedMembers, memberCompressStored, zipDownloadName } from "../modules/storage/chartStorage.ts";
-import { chartVisible, chartZip, loveBucket, serializeArchiveChart, serializeChart } from "./remaining.ts";
+import { archiveChartDownload, archiveChartMetadata, chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart } from "./remaining.ts";
 import { readFileSync } from "node:fs";
 
 const idParam = t.Object({ id: t.Numeric() });
@@ -341,19 +341,22 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         .map((id) => db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(id, eventId) as Record<string, unknown> | null)
         .filter((row): row is Record<string, unknown> => Boolean(row && chartVisible(row, publicOnly)));
       const missing = ids.filter((id) => !charts.some((chart) => Number(chart.id) === id));
-      return chartZip(db, charts, missing, "guess-charts.zip", requireDownloadToken(query.download_token ?? null));
+      return guessBatchDownload(db, charts, missing, requireDownloadToken(query.download_token ?? null));
     },
     { query: t.Object({ ids: t.String(), download_token: t.Optional(t.String()) }) },
   )
   .get(
     "/api/v1/guess-game/charts/download-metadata",
-    ({ query }) => {
+    async ({ query }) => {
+      const db = getDb();
       const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一张谱面", limitDetail: "一次最多选择 100 张谱面" })!;
-      return {
-        download_url: `/api/v1/guess-game/charts/download.zip?ids=${ids.join(",")}`,
-        file_name: "guess-charts.zip",
-        file_size: 0,
-      };
+      const eventId = currentEventId(db);
+      const publicOnly = !can(getPhaseStatus(db), "normal_submission_public");
+      const charts = ids
+        .map((id) => db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(id, eventId) as Record<string, unknown> | null)
+        .filter((row): row is Record<string, unknown> => Boolean(row && chartVisible(row, publicOnly)));
+      const missing = ids.filter((id) => !charts.some((chart) => Number(chart.id) === id));
+      return guessBatchMetadata(db, charts, missing, ids);
     },
     { query: t.Object({ ids: t.String() }) },
   )
@@ -386,15 +389,20 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/guess-game/charts/:chart_id/download",
     async ({ params }) => {
       const db = getDb();
-      const chart = db.query("SELECT * FROM guess_charts WHERE id = ?").get(Number(params.chart_id)) as Record<string, unknown> | null;
-      if (!chart) throw new ApiError(404, "谱面不存在");
-      return chartZip(db, [chart], [], zipDownloadName(String(chart.title), "chart.zip"), null, "file");
+      const chart = db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(Number(params.chart_id), currentEventId(db)) as Record<string, unknown> | null;
+      if (!chart || !chartVisible(chart, !can(getPhaseStatus(db), "normal_submission_public"))) throw new ApiError(404, "谱面不存在");
+      return guessChartDownload(db, chart);
     },
     { params: chartIdParam },
   )
   .get(
     "/api/v1/guess-game/charts/:chart_id/download-metadata",
-    ({ params }) => ({ download_url: `/api/v1/guess-game/charts/${params.chart_id}/download`, file_name: "chart.zip", file_size: 0 }),
+    async ({ params }) => {
+      const db = getDb();
+      const chart = db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(Number(params.chart_id), currentEventId(db)) as Record<string, unknown> | null;
+      if (!chart || !chartVisible(chart, !can(getPhaseStatus(db), "normal_submission_public"))) throw new ApiError(404, "谱面不存在");
+      return guessChartMetadata(db, chart);
+    },
     { params: chartIdParam },
   )
   .get(
@@ -430,7 +438,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
           ? (db.query("SELECT * FROM admin_guess_archives WHERE id = ?").get(chart.source_submission_id as number) as Record<string, unknown> | null)
           : (db.query("SELECT * FROM submissions WHERE id = ?").get(chart.source_submission_id as number) as Record<string, unknown> | null);
       if (!source) throw new ApiError(404, "谱面不存在");
-      const bundle = await ensurePreviewBundle(db, { eventId: Number(chart.event_id), sourceType, sourceId: Number(source.id), sourceStoragePath: String(source.storage_path) });
+      const bundle = preparePreviewManifest(db, { eventId: Number(chart.event_id), sourceType, sourceId: Number(source.id), sourceStoragePath: String(source.storage_path) });
       set.headers["cache-control"] = "private, no-store";
       return manifestPayload(db, bundle, requestOrigin(request), Number(chart.source_level_slot));
     },
@@ -860,7 +868,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const user = requireUser(db, request);
       const submission = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
       if (!submission || (Number(submission.user_id) !== user.id && !hasAdminAccess(user) && !hasRole(user, "pool_editor"))) throw new ApiError(404, "投稿不存在");
-      const bundle = await ensurePreviewBundle(db, { eventId: currentEventId(db), sourceType: "submission", sourceId: Number(submission.id), sourceStoragePath: String(submission.storage_path) });
+      const bundle = preparePreviewManifest(db, { eventId: currentEventId(db), sourceType: "submission", sourceId: Number(submission.id), sourceStoragePath: String(submission.storage_path) });
       set.headers["cache-control"] = "private, no-store";
       return manifestPayload(db, bundle, requestOrigin(request));
     },

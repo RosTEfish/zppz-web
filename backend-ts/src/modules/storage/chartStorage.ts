@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join } from "node:path";
 import type { Database } from "bun:sqlite";
@@ -211,4 +211,36 @@ export async function materializedMembers(manifest: ChartManifest): Promise<{ fi
 
 export function memberCompressStored(memberName: string): boolean {
   return STORED_MEDIA_SUFFIXES.has(extname(memberName).toLowerCase());
+}
+
+export async function buildChartZip(storagePath: string, style: "original" | "public"): Promise<Buffer> {
+  const { buildZip } = await import("./downloads.ts");
+  const { buildPublicPackage } = await import("../guessGame/importer.ts");
+  if (!isExtractedStorage(storagePath)) throw new ArchiveParseError("投稿尚未迁移为解压文件");
+  const manifest = await loadManifest(storagePath);
+  const materialized = await materializedMembers(manifest);
+  try {
+    if (style === "original") {
+      const entries = manifest.members.map((member) => ({
+        name: member.name,
+        data: readFileSync(materialized.files[member.name]!),
+        stored: memberCompressStored(member.name),
+      }));
+      return await buildZip(entries);
+    }
+    const files: Record<string, string> = {};
+    for (const [output, member] of manifest.publicFiles) {
+      if (materialized.files[member]) files[output] = materialized.files[member]!;
+    }
+    const dir = mkdtempSync(join(tmpdir(), "zppz-public-"));
+    const target = join(dir, "chart.zip");
+    try {
+      await buildPublicPackage(target, files);
+      return readFileSync(target);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    materialized.cleanup();
+  }
 }

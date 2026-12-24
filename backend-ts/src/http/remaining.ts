@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { formatNaiveJson } from "../core/time.ts";
 import { getSettings } from "../core/config.ts";
+import { ApiError } from "../core/errors.ts";
 import { getDb } from "../db/client.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { buildZip, zipResponse } from "./zipHelpers.ts";
-import { isExtractedStorage, loadManifest, materializedMembers } from "../modules/storage/chartStorage.ts";
+import { buildZip, safeDownloadName, zipResponse } from "../modules/storage/downloads.ts";
+import { buildChartZip, isExtractedStorage, loadManifest, materializedMembers, zipDownloadName } from "../modules/storage/chartStorage.ts";
 import { buildPublicPackage } from "../modules/guessGame/importer.ts";
 
 export function loveBucket(level: string, override?: unknown): "below_14" | "at_least_14" {
@@ -114,6 +115,155 @@ export function serializeArchiveChart(db: ReturnType<typeof getDb>, chart: Recor
   payload.can_download = canDownload;
   payload.can_preview = getSettings().previewEnabled && sourceId != null;
   return payload;
+}
+
+export function chartDownloadName(chart: Record<string, unknown>, fileName: string, includeId = false): string {
+  const sourceLabel = chart.is_self_selected ? "自选" : "非自选";
+  const prefix = includeId ? `${chart.id}_` : "";
+  const suffix = fileName.includes(".") ? fileName.slice(fileName.lastIndexOf(".")) : "";
+  return safeDownloadName(
+    `${prefix}${chart.title}_${chart.level}_${sourceLabel}_${fileName}`,
+    `chart_${chart.id}_${sourceLabel}${suffix}`,
+  );
+}
+
+function extractedGuessSource(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): { storagePath: string; fileName: string } | null {
+  const sourceId = chart.source_submission_id == null ? null : Number(chart.source_submission_id);
+  const sourceType = String(chart.source_submission_type ?? "");
+  if (sourceId != null && ["normal", "j", "exhibition"].includes(sourceType)) {
+    const submission = db.query("SELECT event_id, storage_path, file_name FROM submissions WHERE id = ?").get(sourceId) as
+      | { event_id: number; storage_path: string | null; file_name: string }
+      | null;
+    if (submission && Number(submission.event_id) === Number(chart.event_id) && isExtractedStorage(submission.storage_path)) {
+      return { storagePath: String(submission.storage_path), fileName: String(submission.file_name || "chart.zip") };
+    }
+  }
+  if (sourceId != null && sourceType === "admin") {
+    const archive = db.query("SELECT event_id, storage_path, file_name FROM admin_guess_archives WHERE id = ?").get(sourceId) as
+      | { event_id: number; storage_path: string | null; file_name: string }
+      | null;
+    if (archive && Number(archive.event_id) === Number(chart.event_id) && isExtractedStorage(archive.storage_path)) {
+      return { storagePath: String(archive.storage_path), fileName: String(archive.file_name || "chart.zip") };
+    }
+  }
+  return null;
+}
+
+function extractedArchiveSource(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): { storagePath: string; fileName: string } | null {
+  return extractedGuessSource(db, chart);
+}
+
+export async function guessChartDownload(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): Promise<Response> {
+  const source = extractedGuessSource(db, chart);
+  if (!source) throw new ApiError(404, "该谱面没有可下载的投稿文件");
+  const bytes = await buildChartZip(source.storagePath, "public");
+  return zipResponse(bytes, chartDownloadName(chart, "chart-package.zip"), null, "file");
+}
+
+export async function guessChartMetadata(db: ReturnType<typeof getDb>, chart: Record<string, unknown>) {
+  const source = extractedGuessSource(db, chart);
+  if (!source) throw new ApiError(404, "该谱面没有可下载的投稿文件");
+  const bytes = await buildChartZip(source.storagePath, "public");
+  return {
+    download_url: `/api/v1/guess-game/charts/${chart.id}/download`,
+    file_name: chartDownloadName(chart, "chart-package.zip"),
+    file_size: bytes.length,
+    files: [],
+  };
+}
+
+export async function archiveChartDownload(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): Promise<Response> {
+  const source = extractedArchiveSource(db, chart);
+  if (!source) throw new ApiError(404, "该谱面没有可下载的原始文件");
+  const bytes = await buildChartZip(source.storagePath, "original");
+  return zipResponse(bytes, chartDownloadName(chart, zipDownloadName(source.fileName)), null, "file");
+}
+
+export async function archiveChartMetadata(db: ReturnType<typeof getDb>, chart: Record<string, unknown>) {
+  const source = extractedArchiveSource(db, chart);
+  if (!source) throw new ApiError(404, "该谱面没有可下载的原始文件");
+  const bytes = await buildChartZip(source.storagePath, "original");
+  return {
+    download_url: `/api/v1/guess-archive/charts/${chart.id}/download`,
+    file_name: chartDownloadName(chart, zipDownloadName(source.fileName)),
+    file_size: bytes.length,
+    files: [],
+  };
+}
+
+async function namedChartEntries(
+  db: ReturnType<typeof getDb>,
+  charts: Array<Record<string, unknown>>,
+  missing: number[],
+  style: "original" | "public",
+  missingLabel: string,
+) {
+  const entries: Array<{ name: string; data: Buffer; stored: boolean }> = [];
+  const used = new Set<string>();
+  const skipped = missing.map((id) => (style === "public" ? `谱面 ID ${id} 不存在` : `谱面 ID ${id} 不存在或未归档`));
+  for (const chart of charts) {
+    const source = style === "public" ? extractedGuessSource(db, chart) : extractedArchiveSource(db, chart);
+    if (!source) {
+      skipped.push(style === "public" ? `ID ${chart.id}《${chart.title}》没有投稿来源` : `ID ${chart.id}《${chart.title}》没有可用原始包`);
+      continue;
+    }
+    const fileName = style === "public" ? "chart-package.zip" : zipDownloadName(source.fileName);
+    const base = chartDownloadName(chart, fileName, true);
+    let name = base;
+    let counter = 2;
+    while (used.has(name.toLowerCase())) {
+      const dot = base.lastIndexOf(".");
+      name = `${dot >= 0 ? base.slice(0, dot) : base}_${counter}${dot >= 0 ? base.slice(dot) : ""}`;
+      counter += 1;
+    }
+    used.add(name.toLowerCase());
+    entries.push({ name, data: await buildChartZip(source.storagePath, style), stored: true });
+  }
+  if (!entries.length) throw new ApiError(404, missingLabel);
+  if (skipped.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(skipped.join("\n")), stored: false });
+  return entries;
+}
+
+export async function guessBatchDownload(
+  db: ReturnType<typeof getDb>,
+  charts: Array<Record<string, unknown>>,
+  missing: number[],
+  downloadToken?: string | null,
+) {
+  const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
+  return zipResponse(await buildZip(entries), "guess-charts.zip", downloadToken);
+}
+
+export async function guessBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
+  const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
+  const bytes = await buildZip(entries);
+  return {
+    download_url: `/api/v1/guess-game/charts/download.zip?ids=${ids.join(",")}`,
+    file_name: "guess-charts.zip",
+    file_size: bytes.length,
+    files: [],
+  };
+}
+
+export async function archiveBatchDownload(
+  db: ReturnType<typeof getDb>,
+  charts: Array<Record<string, unknown>>,
+  missing: number[],
+  downloadToken?: string | null,
+) {
+  const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
+  return zipResponse(await buildZip(entries), "archive-charts.zip", downloadToken);
+}
+
+export async function archiveBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
+  const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
+  const bytes = await buildZip(entries);
+  return {
+    download_url: `/api/v1/guess-archive/charts/download.zip?ids=${ids.join(",")}`,
+    file_name: "archive-charts.zip",
+    file_size: bytes.length,
+    files: [],
+  };
 }
 
 export async function chartZip(

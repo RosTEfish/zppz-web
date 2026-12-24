@@ -18,11 +18,11 @@ import { decodeSongPoolCsv, parseSongPoolCsv, writeSongPoolCsv } from "../module
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import { fileDownloadResponse, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
-import { ensurePreviewBundle, manifestPayload } from "../modules/preview/service.ts";
+import { manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { enqueueChartStorageDeletion, isExtractedStorage, loadManifest, materializedMembers, memberCompressStored, storePreparedChart, zipDownloadName } from "../modules/storage/chartStorage.ts";
 import { ArchiveParseError, prepareArchive } from "../modules/guessGame/importer.ts";
 import { currentEventId, fileResponse, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
-import { chartZip, serializeChart } from "./remaining.ts";
+import { archiveBatchDownload, archiveBatchMetadata, archiveChartDownload, archiveChartMetadata, chartZip, serializeChart } from "./remaining.ts";
 import { buildGuessDetails, buildGuessStats } from "../modules/guessGame/stats.ts";
 import { userPayload } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
@@ -265,7 +265,7 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
       const row = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
       if (!row) throw new ApiError(404, "投稿不存在");
-      const bundle = await ensurePreviewBundle(db, {
+      const bundle = preparePreviewManifest(db, {
         eventId: currentEventId(db),
         sourceType: "submission",
         sourceId: Number(row.id),
@@ -416,15 +416,19 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const charts = ids
         .map((id) => db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(id) as Record<string, unknown> | null)
         .filter((row): row is Record<string, unknown> => Boolean(row));
-      return chartZip(db, charts, ids.filter((id) => !charts.some((chart) => Number(chart.id) === id)), "archive-charts.zip", requireDownloadToken(query.download_token ?? null));
+      return archiveBatchDownload(db, charts, ids.filter((id) => !charts.some((chart) => Number(chart.id) === id)), requireDownloadToken(query.download_token ?? null));
     },
     { query: t.Object({ ids: t.String(), download_token: t.Optional(t.String()) }) },
   )
   .get(
     "/api/v1/guess-archive/charts/download-metadata",
-    ({ query }) => {
+    async ({ query }) => {
+      const db = getDb();
       const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一张谱面", limitDetail: "一次最多选择 100 张谱面" })!;
-      return { download_url: `/api/v1/guess-archive/charts/download.zip?ids=${ids.join(",")}`, file_name: "archive-charts.zip", file_size: 0 };
+      const charts = ids
+        .map((id) => db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(id) as Record<string, unknown> | null)
+        .filter((row): row is Record<string, unknown> => Boolean(row));
+      return archiveBatchMetadata(db, charts, ids.filter((id) => !charts.some((chart) => Number(chart.id) === id)), ids);
     },
     { query: t.Object({ ids: t.String() }) },
   )
@@ -446,13 +450,18 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const db = getDb();
       const chart = db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(Number(params.chart_id)) as Record<string, unknown> | null;
       if (!chart) throw new ApiError(404, "谱面不存在");
-      return chartZip(db, [chart], [], zipDownloadName(String(chart.title), "chart.zip"), null, "file");
+      return archiveChartDownload(db, chart);
     },
     { params: chartIdParam },
   )
   .get(
     "/api/v1/guess-archive/charts/:chart_id/download-metadata",
-    ({ params }) => ({ download_url: `/api/v1/guess-archive/charts/${params.chart_id}/download`, file_name: "chart.zip", file_size: 0 }),
+    async ({ params }) => {
+      const db = getDb();
+      const chart = db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(Number(params.chart_id)) as Record<string, unknown> | null;
+      if (!chart) throw new ApiError(404, "谱面不存在");
+      return archiveChartMetadata(db, chart);
+    },
     { params: chartIdParam },
   )
   .get(
@@ -467,7 +476,7 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
           ? (db.query("SELECT * FROM admin_guess_archives WHERE id = ?").get(chart.source_submission_id as number) as Record<string, unknown> | null)
           : (db.query("SELECT * FROM submissions WHERE id = ?").get(chart.source_submission_id as number) as Record<string, unknown> | null);
       if (!source) throw new ApiError(404, "谱面不存在");
-      const bundle = await ensurePreviewBundle(db, { eventId: Number(chart.event_id), sourceType, sourceId: Number(source.id), sourceStoragePath: String(source.storage_path) });
+      const bundle = preparePreviewManifest(db, { eventId: Number(chart.event_id), sourceType, sourceId: Number(source.id), sourceStoragePath: String(source.storage_path) });
       set.headers["cache-control"] = "private, no-store";
       return manifestPayload(db, bundle, requestOrigin(request), Number(chart.source_level_slot));
     },

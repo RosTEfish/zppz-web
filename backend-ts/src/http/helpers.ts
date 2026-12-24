@@ -8,6 +8,7 @@ import { hasRole, isOwner, publicUserPayload, userPayload, type UserRow } from "
 import { loadUserWithRoles } from "../core/session.ts";
 import { formatAwareJson, formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { getDb } from "../db/client.ts";
+import { fileStatHeaders } from "../modules/storage/downloads.ts";
 import { getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
 
 export const FRONTEND_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=300";
@@ -134,7 +135,7 @@ export function latestFile(folder: string, suffixes: Set<string>): string | null
 
 export function fileResponse(path: string, headers: Record<string, string>, mediaType?: string): Response {
   const bytes = readFileSync(path);
-  return new Response(bytes, { headers: { ...(mediaType ? { "content-type": mediaType } : {}), ...headers } });
+  return new Response(bytes, { headers: { ...fileStatHeaders(path), ...(mediaType ? { "content-type": mediaType } : {}), ...headers } });
 }
 
 export function frontendDist(): string {

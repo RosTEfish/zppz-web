@@ -324,7 +324,7 @@ export async function buildPublicPackage(target: string, files: Record<string, s
   const entries = [];
   for (const name of ordered) {
     const data = name === "maidata.txt" ? await formatPublicMaidata(readFileSync(files[name]!)) : readFileSync(files[name]!);
-    entries.push({ name, data, stored: name !== "maidata.txt" });
+    entries.push({ name, data, stored: name !== "maidata.txt", unixPermissions: name === "maidata.txt" ? 0o600 : 0o100644 });
   }
   mkdirSync(join(target, ".."), { recursive: true });
   writeFileSync(target, await buildZip(entries));

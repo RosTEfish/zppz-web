@@ -138,11 +138,40 @@ describe("remaining api routes", () => {
   });
 
   test("guess chart zip accepts download_token and sets the confirmation cookie", async () => {
-    const { app } = await withApp();
+    const { app, db } = await withApp();
     const invalid = await app.handle(new Request("http://localhost/api/v1/guess-game/charts/download.zip?ids=1&download_token=short"));
     expect(invalid.status).toBe(422);
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "zip-user", qq_id: "10008", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const created = await app.handle(
+      new Request("http://localhost/api/v1/song-pool/me", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ song_name: "Zip Song", artist: "Artist", song_type: "A" }),
+      }),
+    );
+    const song = (await created.json()) as { id: number };
+    db.query("UPDATE event_settings SET phase_mode = 'manual', manual_phase = 'submission_1'").run();
+    const JSZip = (await import("jszip")).default;
+    const archive = new JSZip();
+    archive.file("nested/maidata.txt", "&title=Zip\n&artist=Artist\n&lv_4=13\n&inote_4=(120){1},\n");
+    archive.file("nested/bg.png", Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    archive.file("nested/track.mp3", Buffer.concat([Buffer.from("FFFB9064", "hex"), Buffer.alloc(413), Buffer.from("FFFB9064", "hex"), Buffer.alloc(413)]));
+    const form = new FormData();
+    form.append("song_id", String(song.id));
+    form.append("track", "normal");
+    form.append("file", new File([Buffer.from(await archive.generateAsync({ type: "uint8array" }))], "chart.zip", { type: "application/zip" }));
+    expect((await app.handle(new Request("http://localhost/api/v1/submissions", { method: "POST", headers: { cookie }, body: form }))).status).toBe(200);
+    db.query("UPDATE event_settings SET phase_mode = 'manual', manual_phase = 'guess'").run();
+    const chart = db.query("SELECT id FROM guess_charts ORDER BY id DESC LIMIT 1").get() as { id: number };
     const token = "a".repeat(32);
-    const zip = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=1&download_token=${token}`));
+    const zip = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}&download_token=${token}`));
     expect(zip.status).toBe(200);
     expect(zip.headers.get("set-cookie") ?? "").toContain(`zppz_download_${token}=1`);
   });
