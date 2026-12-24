@@ -1,18 +1,27 @@
-import type { Cookie } from "elysia";
 import { getSettings } from "../core/config.ts";
 
-type CookieJar = Record<string, Cookie<unknown>>;
-
-export function setSessionCookie(cookie: CookieJar, token: string | null): void {
+export function sessionCookieHeader(token: string | null): string {
   const settings = getSettings();
-  const jar = cookie[settings.sessionCookieName];
-  if (!jar) return;
-  jar.set({
-    value: token ?? "",
-    httpOnly: true,
-    sameSite: "lax",
-    path: "/",
-    maxAge: token ? settings.sessionExpireHours * 3600 : 0,
-    secure: settings.secureCookies,
-  });
+  const parts = token
+    ? [
+        `${settings.sessionCookieName}=${token}`,
+        "HttpOnly",
+        `Max-Age=${settings.sessionExpireHours * 3600}`,
+        "Path=/",
+        "SameSite=lax",
+      ]
+    : [
+        `${settings.sessionCookieName}=""`,
+        `expires=${new Date().toUTCString()}`,
+        "HttpOnly",
+        "Max-Age=0",
+        "Path=/",
+        "SameSite=lax",
+      ];
+  if (settings.secureCookies) parts.push("Secure");
+  return parts.join("; ");
+}
+
+export function setSessionCookie(set: { headers: Record<string, unknown> }, token: string | null): void {
+  set.headers["set-cookie"] = sessionCookieHeader(token);
 }

@@ -1177,14 +1177,14 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   )
   .post(
     "/api/v1/admin/reset",
-    ({ request, body, cookie }) => {
+    ({ request, body, set }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
       if (body.confirmation !== "清除全部数据") throw new ApiError(400, "请输入准确的确认词：清除全部数据");
       for (const table of ["guess_votes", "guess_comments", "guess_author_guesses", "guess_charts", "submissions", "draw_assignments", "songs", "swap_request_items", "swap_requests", "swap_rounds"]) {
         db.query(`DELETE FROM ${table}`).run();
       }
-      setSessionCookie(cookie, null);
+      setSessionCookie(set, null);
       return { message: "已清除全部数据" };
     },
     { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 100 }) }) },

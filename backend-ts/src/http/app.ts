@@ -301,7 +301,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       if (response !== null && typeof response === "object") {
         const headers = new Headers();
         for (const [key, value] of Object.entries(set.headers)) {
-          if (value != null) headers.set(key, String(value));
+          if (value != null && key.toLowerCase() !== "set-cookie") headers.set(key, String(value));
         }
         headers.set("content-type", "application/json");
         return new Response(JSON.stringify(response), { status: Number(set.status ?? 200), headers });
@@ -321,7 +321,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
           body = value.body;
         } else {
           for (const [key, header] of Object.entries(set.headers)) {
-            if (header != null) headers.set(key, String(header));
+            if (header != null && key.toLowerCase() !== "set-cookie") headers.set(key, String(header));
           }
           if (typeof value === "string") body = value;
           else {
@@ -351,7 +351,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       if (body == null || Buffer.byteLength(body) < 512) return finish(current);
       const gz = gzipSync(body, { level: 5 });
       for (const [key, value] of Object.entries(set.headers)) {
-        if (value != null) headers.set(key, String(value));
+        if (value != null && key.toLowerCase() !== "set-cookie") headers.set(key, String(value));
       }
       headers.set("content-encoding", "gzip");
       headers.set("content-type", type || "application/json");
@@ -386,12 +386,10 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         set.headers["access-control-allow-credentials"] = "true";
         if (settings.corsOrigins.includes(origin)) set.headers["access-control-allow-origin"] = origin;
       }
-      const vary = set.headers.vary ? String(set.headers.vary) : "";
-      set.headers.vary = vary && !vary.split(",").some((part) => part.trim() === "Origin") ? `${vary}, Origin` : vary || "Origin";
     })
     .get("/health", () => ({ status: "ok" }))
     .get("/openapi.json", async () => buildOpenApiDocument())
-    .post("/api/v1/auth/register", async ({ request, set, body, cookie }) => {
+    .post("/api/v1/auth/register", async ({ request, set, body }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
       if (enforceIp) {
@@ -415,7 +413,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const fresh = loadUserWithRoles(db, user.id)!;
       const session = issueSession(db, fresh);
       set.status = 201;
-      setSessionCookie(cookie, session.token);
+      setSessionCookie(set, session.token);
       return { user: userPayload(fresh) };
     }, {
       body: t.Object({
@@ -425,7 +423,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         identity: t.Optional(t.String()),
       }),
     })
-    .post("/api/v1/auth/login", async ({ request, set, body, cookie }) => {
+    .post("/api/v1/auth/login", async ({ request, set, body }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
       const userCode = body.user_code;
@@ -443,13 +441,13 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       if (!user.is_active) throw new ApiError(403, "账号已停用");
       clearLoginFailures(ip, userCode);
       const session = issueSession(db, user);
-      setSessionCookie(cookie, session.token);
+      setSessionCookie(set, session.token);
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
     }, { body: t.Object({ user_code: t.String(), password: t.String() }) })
-    .post("/api/v1/auth/logout", ({ request, cookie }) => {
+    .post("/api/v1/auth/logout", ({ request, set }) => {
       const db = getDb();
       revokeRequestSession(db, request);
-      setSessionCookie(cookie, null);
+      setSessionCookie(set, null);
       return { message: "已退出登录" };
     })
     .get("/api/v1/auth/me", ({ request }) => {
@@ -641,7 +639,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const file = resolve(frontendDist(), "assets", rel);
       if (!file.startsWith(resolve(frontendDist(), "assets")) || !existsSync(file)) {
         set.status = 404;
-        return errorBody("Not found");
+        return errorBody("Not Found");
       }
       const headers: Record<string, string> = { "cache-control": "public, max-age=31536000, immutable" };
       if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".pdf", ".zip", ".7z", ".rar"].includes(extname(file).toLowerCase())) {

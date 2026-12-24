@@ -1131,4 +1131,34 @@ describe("python parity contracts", () => {
     const bootstrap = await app.handle(new Request("http://localhost/api/v1/bootstrap", { headers: { origin: "http://localhost:3000" } }));
     expect(bootstrap.headers.get("vary")).toBe("Cookie, Origin");
   });
+
+  test("gzip SPA Vary order, missing asset 404, and session cookies match Python", async () => {
+    const { app } = await withApp();
+    const index = await app.handle(new Request("http://localhost/", { headers: { "accept-encoding": "gzip" } }));
+    expect(index.status).toBe(200);
+    expect(index.headers.get("content-encoding")).toBe("gzip");
+    expect(index.headers.get("vary")).toBe("Accept-Encoding, Origin");
+    const spa = await app.handle(new Request("http://localhost/login", { headers: { "accept-encoding": "gzip" } }));
+    expect(spa.status).toBe(200);
+    expect(spa.headers.get("content-encoding")).toBe("gzip");
+    expect(spa.headers.get("vary")).toBe("Accept-Encoding, Origin");
+
+    const missing = await app.handle(new Request("http://localhost/assets/does-not-exist.js"));
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("content-type")).toBe("application/json");
+    expect(await missing.json()).toEqual({ detail: "Not Found" });
+
+    const loginResponse = await app.handle(
+      new Request("http://localhost/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "admin", password: "change-me-please" }),
+      }),
+    );
+    const loginCookie = loginResponse.headers.get("set-cookie") ?? "";
+    expect(loginCookie).toMatch(/^zppz_session=[^;]+; HttpOnly; Max-Age=604800; Path=\/; SameSite=lax$/);
+    const logout = await app.handle(new Request("http://localhost/api/v1/auth/logout", { method: "POST", headers: { cookie: loginCookie } }));
+    const logoutCookie = logout.headers.get("set-cookie") ?? "";
+    expect(logoutCookie).toMatch(/^zppz_session=""; expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; HttpOnly; Max-Age=0; Path=\/; SameSite=lax$/);
+  });
 });
