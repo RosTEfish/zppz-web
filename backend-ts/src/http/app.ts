@@ -207,10 +207,21 @@ function allowedMethods(path: string): string {
   return "GET";
 }
 
+function appendVaryOrigin(headers: Headers): void {
+  const vary = headers.get("vary");
+  if (!vary) {
+    headers.set("vary", "Origin");
+    return;
+  }
+  if (!vary.split(",").some((part) => part.trim() === "Origin")) headers.set("vary", `${vary}, Origin`);
+}
+
 function applySimpleCors(headers: Headers, origin: string | null, origins: string[]): void {
-  if (!origin) return;
-  headers.set("access-control-allow-credentials", "true");
-  if (origins.includes(origin)) headers.set("access-control-allow-origin", origin);
+  if (origin) {
+    headers.set("access-control-allow-credentials", "true");
+    if (origins.includes(origin)) headers.set("access-control-allow-origin", origin);
+  }
+  appendVaryOrigin(headers);
 }
 
 function methodNotAllowed(request: Request, origins: string[]): Response {
@@ -235,8 +246,8 @@ function corsPreflight(request: Request, origins: string[]): Response | null {
   };
   const requestedHeaders = request.headers.get("access-control-request-headers");
   if (requestedHeaders) headers["access-control-allow-headers"] = requestedHeaders;
+  if (origins.includes(origin)) headers["access-control-allow-origin"] = origin;
   if (origins.includes(origin) && CORS_METHODS.split(", ").includes(requestedMethod)) {
-    headers["access-control-allow-origin"] = origin;
     return new Response("OK", { status: 200, headers });
   }
   const failures = [];
@@ -299,29 +310,45 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     .onAfterHandle(async ({ request, response, set }) => {
       if (!response) return;
       let current = response;
+      const origin = request.headers.get("origin");
+      const finish = (value: typeof current) => {
+        const headers = new Headers();
+        let status = Number(set.status ?? 200);
+        let body: BodyInit | null = null;
+        if (value instanceof Response) {
+          value.headers.forEach((header, key) => headers.set(key, header));
+          status = value.status;
+          body = value.body;
+        } else {
+          for (const [key, header] of Object.entries(set.headers)) {
+            if (header != null) headers.set(key, String(header));
+          }
+          if (typeof value === "string") body = value;
+          else {
+            body = JSON.stringify(value);
+            if (!headers.get("content-type")) headers.set("content-type", "application/json");
+          }
+        }
+        applySimpleCors(headers, origin, settings.corsOrigins);
+        return new Response(body, { status, headers });
+      };
       if (current instanceof Response) {
         const ranged = await rangedFileResponse(request, current.clone());
-        if (ranged) return ranged;
-      }
-      const origin = request.headers.get("origin");
-      if (origin && current instanceof Response && !current.headers.get("access-control-allow-credentials")) {
-        const headers = new Headers(current.headers);
-        applySimpleCors(headers, origin, settings.corsOrigins);
-        current = new Response(current.body, { status: current.status, headers });
+        if (ranged) return finish(ranged);
       }
       const accept = request.headers.get("accept-encoding") ?? "";
-      if (!accept.includes("gzip")) return current === response ? undefined : current;
-      if (set.headers["content-encoding"] || (current instanceof Response && current.headers.get("content-encoding"))) return current === response ? undefined : current;
+      if (!accept.includes("gzip")) return finish(current);
+      if (set.headers["content-encoding"] || (current instanceof Response && current.headers.get("content-encoding"))) return finish(current);
       const type = String(set.headers["content-type"] ?? (current instanceof Response ? current.headers.get("content-type") : "application/json") ?? "");
       if (type.includes("text/event-stream") || type.includes("zip") || type.includes("image/") || type.includes("audio/") || type.includes("video/") || type.includes("javascript") || type.includes("text/css") || type.includes("font/")) {
-        return current === response ? undefined : current;
+        return finish(current);
       }
       let body: string | null = null;
       const headers = new Headers(current instanceof Response ? current.headers : undefined);
       if (typeof current === "string") body = current;
       else if (current instanceof Response) body = await current.clone().text();
       else body = JSON.stringify(current);
-      if (body == null || Buffer.byteLength(body) < 512) return current === response ? undefined : current;
+      if (body == null || Buffer.byteLength(body) < 512) return finish(current);
       const gz = gzipSync(body, { level: 5 });
       for (const [key, value] of Object.entries(set.headers)) {
         if (value != null) headers.set(key, String(value));
@@ -330,7 +357,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       headers.set("content-type", type || "application/json");
       const vary = headers.get("vary");
       headers.set("vary", vary && !vary.includes("Accept-Encoding") ? `${vary}, Accept-Encoding` : vary || "Accept-Encoding");
-      return new Response(gz, { status: current instanceof Response ? current.status : Number(set.status ?? 200), headers });
+      return finish(new Response(gz, { status: current instanceof Response ? current.status : Number(set.status ?? 200), headers }));
     })
     .onRequest(async ({ request, set }) => {
       const contentType = request.headers.get("content-type") ?? "";
@@ -359,6 +386,8 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         set.headers["access-control-allow-credentials"] = "true";
         if (settings.corsOrigins.includes(origin)) set.headers["access-control-allow-origin"] = origin;
       }
+      const vary = set.headers.vary ? String(set.headers.vary) : "";
+      set.headers.vary = vary && !vary.split(",").some((part) => part.trim() === "Origin") ? `${vary}, Origin` : vary || "Origin";
     })
     .get("/health", () => ({ status: "ok" }))
     .get("/openapi.json", async () => buildOpenApiDocument())

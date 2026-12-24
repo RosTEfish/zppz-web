@@ -9,7 +9,7 @@ import { prepareDatabase } from "../src/db/prepare.ts";
 import { createApp } from "../src/http/app.ts";
 import { resetLoginAttempts } from "../src/modules/auth/rateLimit.ts";
 import { buildZip } from "../src/modules/storage/downloads.ts";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { jsonDecodeOffset } from "../src/http/jsonOffset.ts";
 import { verifyPassword } from "../src/core/password.ts";
 import { materializePublicationEvents } from "../src/modules/webhooks/service.ts";
@@ -45,6 +45,22 @@ async function login(app: ReturnType<typeof createApp>, userCode: string, passwo
 
 async function setPhase(db: ReturnType<typeof openDatabase>, phase: string) {
   db.query("UPDATE event_settings SET phase_mode = 'manual', manual_phase = ?").run(phase);
+}
+
+function starletteEtag(path: string): string {
+  const result = Bun.spawnSync([
+    "python3",
+    "-c",
+    "import hashlib, os, sys\nst = os.stat(sys.argv[1])\nprint('\"' + hashlib.md5((str(st.st_mtime) + '-' + str(st.st_size)).encode(), usedforsecurity=False).hexdigest() + '\"')",
+    path,
+  ]);
+  expect(result.exitCode).toBe(0);
+  return result.stdout.toString().trim();
+}
+
+function setMtimeNs(path: string, mtimeNs: bigint): void {
+  const result = Bun.spawnSync(["python3", "-c", "import os, sys\nns = int(sys.argv[2])\nos.utime(sys.argv[1], ns=(ns, ns))", path, mtimeNs.toString()]);
+  expect(result.exitCode).toBe(0);
 }
 
 function pngCover(): Buffer {
@@ -784,6 +800,12 @@ describe("python parity contracts", () => {
     expect(simple.headers.get("access-control-allow-credentials")).toBe("true");
     expect(simple.headers.get("access-control-allow-methods")).toBeNull();
     expect(simple.headers.get("access-control-allow-headers")).toBeNull();
+    expect(simple.headers.get("vary")).toBe("Origin");
+    expect(simple.headers.get("content-type")).toBe("application/json");
+
+    const noOrigin = await app.handle(new Request("http://localhost/health"));
+    expect(noOrigin.headers.get("vary")).toBe("Origin");
+    expect(noOrigin.headers.get("content-type")).toBe("application/json");
 
     const preflight = await app.handle(
       new Request("http://localhost/health", {
@@ -828,6 +850,19 @@ describe("python parity contracts", () => {
     expect(deniedSimple.status).toBe(200);
     expect(deniedSimple.headers.get("access-control-allow-origin")).toBeNull();
     expect(deniedSimple.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(deniedSimple.headers.get("vary")).toBe("Origin");
+
+    const deniedMethod = await app.handle(
+      new Request("http://localhost/health", {
+        method: "OPTIONS",
+        headers: { origin: allowed, "access-control-request-method": "TRACE" },
+      }),
+    );
+    expect(deniedMethod.status).toBe(400);
+    expect(await deniedMethod.text()).toBe("Disallowed CORS method");
+    expect(deniedMethod.headers.get("access-control-allow-origin")).toBe(allowed);
+    expect(deniedMethod.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(deniedMethod.headers.get("vary")).toBe("Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network");
   });
 
   test("submission file downloads include Starlette validators", async () => {
@@ -1054,5 +1089,46 @@ describe("python parity contracts", () => {
     expect(await archiveMeta.json()).toMatchObject({
       download_url: `/api/v1/guess-archive/charts/download.zip?ids=${chart.id}%2C${missingId}`,
     });
+  });
+
+  test("file ETags match Starlette str(st_mtime) and CORS Vary includes Origin", async () => {
+    const { app } = await withApp();
+    const rulesDir = `${getSettings().assetsDir}/rules`;
+    const banlistDir = `${getSettings().assetsDir}/banlists`;
+    mkdirSync(rulesDir, { recursive: true });
+    mkdirSync(banlistDir, { recursive: true });
+    for (const name of readdirSync(rulesDir)) rmSync(`${rulesDir}/${name}`);
+    for (const name of readdirSync(banlistDir)) rmSync(`${banlistDir}/${name}`);
+    const rulePdf = `${rulesDir}/规则.pdf`;
+    const ruleVariant = `${rulesDir}/规则.csv.pdf`;
+    const banlistCsv = `${banlistDir}/名单.csv`;
+    writeFileSync(rulePdf, "%PDF-1.4 rule\n");
+    writeFileSync(ruleVariant, "%PDF-1.4 csv-variant\n");
+    writeFileSync(banlistCsv, "song,artist\nA,B\n");
+    utimesSync(rulePdf, 1_700_000_000, 1_700_000_000);
+    setMtimeNs(ruleVariant, 1_700_000_000_123_456_789n);
+    setMtimeNs(banlistCsv, 1_798_083_541_659_568_038n);
+
+    const pdf = await app.handle(new Request("http://localhost/api/v1/assets/rule/download"));
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get("etag")).toBe(starletteEtag(ruleVariant));
+    const pdfView = await app.handle(new Request("http://localhost/api/v1/assets/rule/view"));
+    expect(pdfView.status).toBe(200);
+    expect(pdfView.headers.get("etag")).toBe(starletteEtag(ruleVariant));
+    const pdfAgain = await app.handle(new Request("http://localhost/api/v1/assets/rule/download", { headers: { "if-none-match": pdf.headers.get("etag") ?? "" } }));
+    expect(pdfAgain.status).toBe(200);
+    expect(pdfAgain.headers.get("etag")).toBe(starletteEtag(ruleVariant));
+
+    const banlist = await app.handle(new Request("http://localhost/api/v1/assets/banlist/download"));
+    expect(banlist.status).toBe(200);
+    expect(banlist.headers.get("etag")).toBe(starletteEtag(banlistCsv));
+    const ranged = await app.handle(new Request("http://localhost/api/v1/assets/banlist/download", { headers: { range: "bytes=0-3" } }));
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get("etag")).toBe(starletteEtag(banlistCsv));
+    expect(pdf.headers.get("vary")).toBe("Origin");
+    expect(banlist.headers.get("vary")).toBe("Origin");
+
+    const bootstrap = await app.handle(new Request("http://localhost/api/v1/bootstrap", { headers: { origin: "http://localhost:3000" } }));
+    expect(bootstrap.headers.get("vary")).toBe("Cookie, Origin");
   });
 });

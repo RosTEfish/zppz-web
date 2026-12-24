@@ -123,13 +123,22 @@ export async function buildStreamingZip(entries: ZipEntry[]): Promise<Buffer> {
   return Buffer.from(await writer.close());
 }
 
+function pythonMtimeSeconds(mtimeNs: bigint): number {
+  return Number(mtimeNs / 1_000_000_000n) + Number(mtimeNs % 1_000_000_000n) * 1e-9;
+}
+
+function pythonFloatStr(value: number): string {
+  const text = String(value);
+  return /[.eE]/.test(text) ? text : `${text}.0`;
+}
+
 export function fileStatHeaders(path: string): Record<string, string> {
-  const stat = statSync(path);
-  const mtime = stat.mtimeMs / 1000;
-  const etag = createHash("md5").update(`${mtime}-${stat.size}`).digest("hex");
+  const stat = statSync(path, { bigint: true });
+  const mtime = pythonMtimeSeconds(stat.mtimeNs);
+  const etag = createHash("md5").update(`${pythonFloatStr(mtime)}-${stat.size}`).digest("hex");
   return {
     "accept-ranges": "bytes",
-    "last-modified": new Date(stat.mtimeMs).toUTCString(),
+    "last-modified": new Date(Number(stat.mtimeMs)).toUTCString(),
     etag: `"${etag}"`,
     "content-length": String(stat.size),
   };
