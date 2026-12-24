@@ -1,0 +1,37 @@
+{
+  "name": "zppz-web-backend-ts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/server.ts",
+    "start": "bun src/server.ts",
+    "db:prepare": "bun src/cli/prepare.ts",
+    "manage": "bun src/cli/manage.ts",
+    "worker": "bun src/workers/submissionWorker.ts",
+    "webhook-worker": "bun src/workers/webhookWorker.ts",
+    "supervisor": "bun src/workers/supervisor.ts",
+    "export-openapi": "bun src/cli/exportOpenapi.ts",
+    "lint": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "engines": {
+    "bun": "1.5.0"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1196.0",
+    "@aws-sdk/s3-request-presigner": "^3.1196.0",
+    "@zip.js/zip.js": "^2.28.1",
+    "elysia": "1.4.34",
+    "exceljs": "^4.4.0",
+    "fuzzball": "^2.2.6",
+    "jamp3": "^0.6.3",
+    "jszip": "^3.10.2",
+    "music-metadata": "^13.6.5",
+    "sharp": "^0.35.6"
+  },
+  "devDependencies": {
+    "bun-types": "^1.5.0",
+    "typescript": "5.8.2"
+  }
+}

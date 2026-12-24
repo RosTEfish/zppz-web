@@ -545,10 +545,23 @@ if ! pip_with_index "$SERVER_PIP_INDEX_URL" -r "$app_dir/backend/requirements.tx
   echo "Configured PyPI mirror failed while installing requirements; retrying official PyPI." >&2
   pip_with_index "https://pypi.org/simple" -r "$app_dir/backend/requirements.txt"
 fi
-"$venv_dir/bin/python" -m uvicorn --version
-service_workdir="$app_dir/backend"
-service_exec="$venv_dir/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port $APP_PORT --workers $WEB_CONCURRENCY --no-proxy-headers"
-worker_exec="$venv_dir/bin/python -m app.worker_supervisor"
+# Current production deploys keep BACKEND_RUNTIME unset, which means Python.
+# A later cutover can set BACKEND_RUNTIME=bun; this script does not do that.
+BACKEND_RUNTIME="${BACKEND_RUNTIME:-python}"
+if [ "$BACKEND_RUNTIME" != "python" ] && [ "$BACKEND_RUNTIME" != "bun" ]; then
+  echo "BACKEND_RUNTIME must be python or bun." >&2
+  exit 1
+fi
+if [ "$BACKEND_RUNTIME" = "bun" ]; then
+  service_workdir="$app_dir/backend-ts"
+  service_exec="$(command -v bun) src/server.ts"
+  worker_exec="$(command -v bun) src/workers/supervisor.ts"
+else
+  "$venv_dir/bin/python" -m uvicorn --version
+  service_workdir="$app_dir/backend"
+  service_exec="$venv_dir/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port $APP_PORT --workers $WEB_CONCURRENCY --no-proxy-headers"
+  worker_exec="$venv_dir/bin/python -m app.worker_supervisor"
+fi
 
 # Run write-producing database preparation exactly once per deployment, before
 # the service master and its workers are started.
@@ -563,15 +576,28 @@ sudo -n systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
   # Match the explicit DATA_DIR override in the generated systemd service.
   export DATA_DIR="$app_dir/data"
   cd "$service_workdir"
-  "$venv_dir/bin/python" -m app.prepare
-  "$venv_dir/bin/python" -m app.manage worker-recover
-  "$venv_dir/bin/python" -m app.manage storage-check
-  "$venv_dir/bin/python" -m app.manage preview-check
-  "$venv_dir/bin/python" -m app.manage worker-check
-  if [ -n "$owner_user_code" ]; then
-    "$venv_dir/bin/python" -m app.manage set-owner --user-code "$owner_user_code"
+  if [ "$BACKEND_RUNTIME" = "bun" ]; then
+    bun run db:prepare
+    bun run manage worker-recover
+    bun run manage storage-check
+    bun run manage preview-check
+    bun run manage worker-check
+    if [ -n "$owner_user_code" ]; then
+      bun run manage set-owner --user-code "$owner_user_code"
+    else
+      echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
+    fi
   else
-    echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
+    "$venv_dir/bin/python" -m app.prepare
+    "$venv_dir/bin/python" -m app.manage worker-recover
+    "$venv_dir/bin/python" -m app.manage storage-check
+    "$venv_dir/bin/python" -m app.manage preview-check
+    "$venv_dir/bin/python" -m app.manage worker-check
+    if [ -n "$owner_user_code" ]; then
+      "$venv_dir/bin/python" -m app.manage set-owner --user-code "$owner_user_code"
+    else
+      echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
+    fi
   fi
 )
 

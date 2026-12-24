@@ -36,19 +36,17 @@ jobs:
           bash -n scripts/run_web_with_worker.sh
           shellcheck scripts/deploy_remote.sh scripts/run_web_with_worker.sh
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22.24.0"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-
       - name: Setup Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.5.0"
 
       - name: Install 7-Zip
         run: |
@@ -58,9 +56,13 @@ jobs:
           command -v 7z
           7z i | grep -qi rar
 
-      - name: Install backend dependencies for schema generation
+      - name: Install backend dependencies
         working-directory: backend
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Install Bun backend dependencies
+        working-directory: backend-ts
+        run: bun install --frozen-lockfile
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -81,11 +83,11 @@ jobs:
       - name: Verify frontend
         working-directory: frontend
         run: |
-          npm ci
-          npm run check:api
-          npm run lint
-          npm test
-          npm run build
+          bun install --frozen-lockfile
+          bun run check:api
+          bun run lint
+          bun run test
+          bun run build
 
       # Reuses frontend/dist from the step above and an ephemeral sqlite.
       # No production secrets or R2. Catches a green unit suite whose shell will not load.
@@ -103,7 +105,7 @@ jobs:
             | sudo tee /etc/apt/apt.conf.d/80-playwright-retries >/dev/null
           attempt=1
           while true; do
-            if npx playwright install --with-deps chromium; then
+            if bunx playwright install --with-deps chromium; then
               exit 0
             fi
             if [ "$attempt" -ge 3 ]; then
@@ -118,7 +120,7 @@ jobs:
       - name: Browser smoke tests
         working-directory: frontend
         timeout-minutes: 10
-        run: npm run test:e2e
+        run: bun run test:e2e
 
       - name: Upload Playwright report
         if: failure() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -133,7 +135,7 @@ jobs:
       # siblings with gzip_static / brotli_static; see infra/nginx/precompressed.conf.sample.
       - name: Precompress frontend assets
         working-directory: frontend
-        run: npm run precompress
+        run: bun run precompress
 
       - name: Verify backend
         working-directory: backend
@@ -152,6 +154,22 @@ jobs:
           python -m app.prepare
           python -m app.prepare
           python -m alembic current
+
+      - name: Verify Bun backend
+        working-directory: backend-ts
+        env:
+          DATA_DIR: ${{ runner.temp }}/zppz-bun-verify-data
+          DATABASE_URL: sqlite:///${{ runner.temp }}/zppz-bun-verify.db
+          ADMIN_SEED_PASSWORD: change-me-please
+          SECRET_KEY: ci-bun-secret-key-value
+          WEBHOOK_SIGNING_MASTER_KEY: ci-bun-webhook-signing-key
+        run: |
+          set -euo pipefail
+          bun install --frozen-lockfile
+          bunx tsc --noEmit
+          bun test
+          bun run db:prepare
+          bun run db:prepare
 
       # Same-run artifacts for the deploy job. Pull requests never deploy, and
       # fork PRs cannot upload, so skip the upload there.

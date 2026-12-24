@@ -1,9 +1,17 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-: "${ZPPZ_PYTHON_BIN:?ZPPZ_PYTHON_BIN is required}"
 : "${ZPPZ_APP_PORT:?ZPPZ_APP_PORT is required}"
 : "${ZPPZ_WEB_CONCURRENCY:?ZPPZ_WEB_CONCURRENCY is required}"
+# Production and the default launcher stay on Python. BACKEND_RUNTIME=bun is
+# only for a later explicit switch and is not used by the current deploy.
+BACKEND_RUNTIME="${BACKEND_RUNTIME:-python}"
+if [ "$BACKEND_RUNTIME" = "python" ]; then
+  : "${ZPPZ_PYTHON_BIN:?ZPPZ_PYTHON_BIN is required}"
+elif [ "$BACKEND_RUNTIME" != "bun" ]; then
+  echo "BACKEND_RUNTIME must be python or bun." >&2
+  exit 1
+fi
 
 # ser1 has about 1.6G RAM. One submission worker is the production count
 # (a second app.worker costs about 100M). webhook_worker stays as-is.
@@ -34,6 +42,14 @@ stop_children() {
 }
 
 start_submission_worker() {
+  if [ "$BACKEND_RUNTIME" = "bun" ]; then
+    if command -v ionice >/dev/null 2>&1; then
+      nice -n 10 ionice -c 2 -n 7 bun src/workers/submissionWorker.ts &
+    else
+      nice -n 10 bun src/workers/submissionWorker.ts &
+    fi
+    return
+  fi
   if command -v ionice >/dev/null 2>&1; then
     nice -n 10 ionice -c 2 -n 7 "$ZPPZ_PYTHON_BIN" -m app.worker &
   else
@@ -46,15 +62,22 @@ trap 'stop_children; exit 143' TERM INT
 SUBMISSION_WORKER_CLEANUP=1 start_submission_worker
 worker_pid=$!
 
-"$ZPPZ_PYTHON_BIN" -m app.webhook_worker &
-webhook_worker_pid=$!
+if [ "$BACKEND_RUNTIME" = "bun" ]; then
+  bun src/workers/webhookWorker.ts &
+  webhook_worker_pid=$!
+  PORT="$ZPPZ_APP_PORT" bun src/server.ts &
+  web_pid=$!
+else
+  "$ZPPZ_PYTHON_BIN" -m app.webhook_worker &
+  webhook_worker_pid=$!
 
-"$ZPPZ_PYTHON_BIN" -m uvicorn app.main:app \
-  --host 127.0.0.1 \
-  --port "$ZPPZ_APP_PORT" \
-  --workers "$ZPPZ_WEB_CONCURRENCY" \
-  --no-proxy-headers &
-web_pid=$!
+  "$ZPPZ_PYTHON_BIN" -m uvicorn app.main:app \
+    --host 127.0.0.1 \
+    --port "$ZPPZ_APP_PORT" \
+    --workers "$ZPPZ_WEB_CONCURRENCY" \
+    --no-proxy-headers &
+  web_pid=$!
+fi
 
 # Any process exiting is unhealthy. Stop its siblings and let systemd restart
 # the complete cgroup so a dead Worker can never go unnoticed.

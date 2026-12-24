@@ -48,7 +48,7 @@ describe("heading font generation", () => {
     const outDir = await mkdtemp(join(tmpdir(), "zppz-heading-fonts-"));
     try {
       // wawoff2's wasm bindings fail under jsdom, so generate through the same
-      // Node CLI that `npm run build` uses.
+      // CLI that `bun run build` uses.
       await execFileAsync(process.execPath, [
         "scripts/generate-heading-fonts.mjs",
         "--out",

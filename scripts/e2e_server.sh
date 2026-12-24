@@ -2,6 +2,8 @@
 # Ephemeral API for Playwright smoke tests.
 # Serves frontend/dist (same path as production) from a fresh sqlite database.
 # Defaults match frontend/e2e/constants.ts. Does not read production secrets or R2.
+# Boots the Bun backend so the smoke suite exercises the pre-cutover runtime.
+# Production systemd still starts Python.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,18 +21,17 @@ if [[ ! "$PORT" =~ ^[0-9]+$ ]]; then
 fi
 
 if [[ ! -f "$ROOT/frontend/dist/index.html" ]]; then
-  echo "frontend/dist/index.html is missing. From frontend/: npm run build" >&2
+  echo "frontend/dist/index.html is missing. From frontend/: bun run build" >&2
   exit 1
 fi
 
-if [[ -n "${PYTHON:-}" ]]; then
+if [[ -n "${BUN:-}" ]]; then
   :
-elif [[ -x "$ROOT/backend/.venv/bin/python" ]]; then
-  PYTHON="$ROOT/backend/.venv/bin/python"
-elif command -v python >/dev/null 2>&1; then
-  PYTHON=python
+elif command -v bun >/dev/null 2>&1; then
+  BUN=bun
 else
-  PYTHON=python3
+  echo "bun is required to start the e2e API" >&2
+  exit 1
 fi
 
 rm -rf "$E2E_DIR"
@@ -50,10 +51,14 @@ export PREVIEW_ENABLED=false
 export SENTRY_DSN=""
 export BAN_EXTERNAL_PROVIDER=disabled
 export METRICS_TOKEN=""
-export WEB_CONCURRENCY=1
-export PYTHONUNBUFFERED=1
+export HOST=127.0.0.1
+export PORT="$PORT"
+export APP_PORT="$PORT"
 
-cd "$ROOT/backend"
-"$PYTHON" -m app.prepare
-echo "e2e server ${BASE_URL} admin=${ADMIN_CODE}"
-exec "$PYTHON" -m uvicorn app.main:app --host 127.0.0.1 --port "$PORT"
+cd "$ROOT/backend-ts"
+if [[ ! -d node_modules ]]; then
+  "$BUN" install --frozen-lockfile
+fi
+"$BUN" src/cli/prepare.ts
+echo "e2e server ${BASE_URL} admin=${ADMIN_CODE} runtime=bun"
+exec "$BUN" src/server.ts
