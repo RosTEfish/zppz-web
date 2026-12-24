@@ -36,7 +36,7 @@ import {
   validateAssetSignature,
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
-import { isExtractedStorage, loadManifest, materializedMembers, zipDownloadName } from "../modules/storage/chartStorage.ts";
+import { isExtractedStorage, loadManifest, materializedMembers, memberCompressStored, zipDownloadName } from "../modules/storage/chartStorage.ts";
 import { chartVisible, chartZip, loveBucket, serializeArchiveChart, serializeChart } from "./remaining.ts";
 import { readFileSync } from "node:fs";
 
@@ -388,7 +388,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const db = getDb();
       const chart = db.query("SELECT * FROM guess_charts WHERE id = ?").get(Number(params.chart_id)) as Record<string, unknown> | null;
       if (!chart) throw new ApiError(404, "谱面不存在");
-      return chartZip(db, [chart], [], zipDownloadName(String(chart.title), "chart.zip"));
+      return chartZip(db, [chart], [], zipDownloadName(String(chart.title), "chart.zip"), null, "file");
     },
     { params: chartIdParam },
   )
@@ -845,9 +845,9 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       if (isExtractedStorage(String(row.storage_path))) {
         const manifest = await loadManifest(String(row.storage_path));
         const materialized = await materializedMembers(manifest);
-        const entries = Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: true }));
+        const entries = Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: memberCompressStored(name) }));
         materialized.cleanup();
-        return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)));
+        return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)), null, "file");
       }
       return fileDownloadResponse(getObjectStore().pathFor(String(row.storage_path)), String(row.file_name));
     },

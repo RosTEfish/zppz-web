@@ -168,7 +168,7 @@ export function getSettings(): Settings {
     previewEnabled: TRUE_VALUES.has(env("PREVIEW_ENABLED", "false").toLowerCase()),
     previewPlayerUrl: env("PREVIEW_PLAYER_URL"),
     previewPlayerOrigin: env("PREVIEW_PLAYER_ORIGIN", "http://localhost:4173").replace(/\/$/, ""),
-    previewRendererUrl: env("PREVIEW_RENDERER_URL"),
+    previewRendererUrl: resolvePreviewRendererUrl(env("PREVIEW_RENDERER_URL"), env("PREVIEW_PLAYER_URL")),
     previewUrlTtlSeconds: envInt("PREVIEW_URL_TTL_SECONDS", 21600),
     previewBackfillPollSeconds: envInt("PREVIEW_BACKFILL_POLL_SECONDS", 2),
     allowedExtensions: allowed.size ? allowed : ARCHIVE_UPLOAD_EXTENSIONS,
@@ -194,6 +194,12 @@ export function getSettings(): Settings {
   mkdirSync(resolve(settings.assetsDir, "guess-covers"), { recursive: true });
   cached = settings;
   return settings;
+}
+
+export function resolvePreviewRendererUrl(rendererUrl: string, playerUrl: string): string {
+  if (rendererUrl) return rendererUrl;
+  if (playerUrl.endsWith("/sdk/index.mjs")) return `${playerUrl.slice(0, -"/sdk/index.mjs".length)}/renderer/index.html`;
+  return "";
 }
 
 export function validatePreview(settings = getSettings()): void {

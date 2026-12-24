@@ -19,7 +19,7 @@ import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import { fileDownloadResponse, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { ensurePreviewBundle, manifestPayload } from "../modules/preview/service.ts";
-import { enqueueChartStorageDeletion, isExtractedStorage, loadManifest, materializedMembers, storePreparedChart, zipDownloadName } from "../modules/storage/chartStorage.ts";
+import { enqueueChartStorageDeletion, isExtractedStorage, loadManifest, materializedMembers, memberCompressStored, storePreparedChart, zipDownloadName } from "../modules/storage/chartStorage.ts";
 import { ArchiveParseError, prepareArchive } from "../modules/guessGame/importer.ts";
 import { currentEventId, fileResponse, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
 import { chartZip, serializeChart } from "./remaining.ts";
@@ -84,10 +84,10 @@ async function downloadSubmission(row: Record<string, unknown>) {
   if (isExtractedStorage(String(row.storage_path))) {
     const manifest = await loadManifest(String(row.storage_path));
     const materialized = await materializedMembers(manifest);
-    const entries = Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: true }));
+    const entries = Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: memberCompressStored(name) }));
     materialized.cleanup();
     const { buildZip, zipResponse } = await import("./zipHelpers.ts");
-    return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)));
+    return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)), null, "file");
   }
   return fileDownloadResponse(getObjectStore().pathFor(String(row.storage_path)), String(row.file_name));
 }
@@ -446,7 +446,7 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const db = getDb();
       const chart = db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(Number(params.chart_id)) as Record<string, unknown> | null;
       if (!chart) throw new ApiError(404, "谱面不存在");
-      return chartZip(db, [chart], [], zipDownloadName(String(chart.title), "chart.zip"));
+      return chartZip(db, [chart], [], zipDownloadName(String(chart.title), "chart.zip"), null, "file");
     },
     { params: chartIdParam },
   )

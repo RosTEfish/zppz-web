@@ -64,6 +64,10 @@ async function archiveBytes(title: string): Promise<Buffer> {
 
 afterEach(() => {
   closeDb();
+  delete process.env.PREVIEW_ENABLED;
+  delete process.env.PREVIEW_PLAYER_URL;
+  delete process.env.PREVIEW_PLAYER_ORIGIN;
+  delete process.env.PREVIEW_RENDERER_URL;
   resetSettingsCache();
 });
 
@@ -327,9 +331,30 @@ describe("python parity contracts", () => {
     expect((db.query("SELECT payload_json FROM domain_events WHERE topic = 'guess.state' ORDER BY id DESC LIMIT 1").get() as { payload_json: string }).payload_json).toBe('{"sources":["GuessChart"]}');
     const downloaded = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/download`, { headers: { cookie } }));
     expect(downloaded.status).toBe(200);
-    const downloadedZip = await JSZip.loadAsync(Buffer.from(await downloaded.arrayBuffer()));
+    expect(downloaded.headers.get("content-disposition")).toBe('attachment; filename="chart.zip"');
+    const downloadedBytes = Buffer.from(await downloaded.arrayBuffer());
+    const downloadedZip = await JSZip.loadAsync(downloadedBytes);
     expect(Object.keys(downloadedZip.files).filter((name) => !name.endsWith("/"))).toEqual(["nested/bg.png", "nested/maidata.txt", "nested/track.mp3"]);
     expect(Object.keys(downloadedZip.files).some((name) => name.endsWith("/"))).toBe(false);
+    const zipMethod = (name: string) => {
+      const raw = downloadedBytes.toString("binary");
+      const index = raw.indexOf(name);
+      return downloadedBytes.readUInt16LE(index - 30 + 8);
+    };
+    expect(zipMethod("nested/maidata.txt")).toBe(8);
+    expect(zipMethod("nested/track.mp3")).toBe(0);
+    expect(zipMethod("nested/bg.png")).toBe(0);
+    const local = new Date();
+    const localHeader = downloadedBytes.indexOf(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+    const dosTime = downloadedBytes.readUInt16LE(localHeader + 10);
+    const dosDate = downloadedBytes.readUInt16LE(localHeader + 12);
+    expect((dosDate >> 9) + 1980).toBe(local.getFullYear());
+    expect((dosDate >> 5) & 0x0f).toBe(local.getMonth() + 1);
+    expect(dosDate & 0x1f).toBe(local.getDate());
+    expect(dosTime >> 11).toBe(local.getHours());
+    expect((dosTime >> 5) & 0x3f).toBe(local.getMinutes());
+    const central = downloadedBytes.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    expect(downloadedBytes.readUInt32LE(central + 38)).toBe(0x81a40000);
 
     const replaceForm = new FormData();
     replaceForm.append("track", "normal");
@@ -505,5 +530,87 @@ describe("python parity contracts", () => {
     const submission = (await accepted.json()) as { id: number; track_duration_seconds: number };
     expect(submission.track_duration_seconds).toBe(7.340408163265306);
     expect((db.query("SELECT track_duration_seconds FROM submissions WHERE id = ?").get(submission.id) as { track_duration_seconds: number }).track_duration_seconds).toBe(7.340408163265306);
+  });
+
+  test("preview manifest matches Python renderer, version, expiry, and disabled failure", async () => {
+    const { app, db } = await withApp();
+    process.env.PREVIEW_ENABLED = "false";
+    resetSettingsCache();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "preview-user", qq_id: "10005", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const created = await app.handle(
+      new Request("http://localhost/api/v1/song-pool/me", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ song_name: "Preview Song", artist: "Artist", song_type: "A" }),
+      }),
+    );
+    const song = (await created.json()) as { id: number };
+    const enabledSongResponse = await app.handle(
+      new Request("http://localhost/api/v1/song-pool/me", {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ song_name: "Preview Ready Song", artist: "Artist", song_type: "A" }),
+      }),
+    );
+    expect(enabledSongResponse.status).toBe(200);
+    const enabledSong = (await enabledSongResponse.json()) as { id: number };
+    await setPhase(db, "submission_1");
+    const form = new FormData();
+    form.append("song_id", String(song.id));
+    form.append("track", "normal");
+    form.append("file", new File([await archiveBytes("preview")], "chart.zip", { type: "application/zip" }));
+    const uploaded = await app.handle(new Request("http://localhost/api/v1/submissions", { method: "POST", headers: { cookie }, body: form }));
+    expect(uploaded.status).toBe(200);
+    const submission = (await uploaded.json()) as { id: number };
+
+    process.env.PREVIEW_ENABLED = "false";
+    resetSettingsCache();
+    const disabled = await app.handle(new Request(`http://localhost/api/v1/submissions/${submission.id}/preview-manifest`, { headers: { cookie } }));
+    expect(disabled.status).toBe(200);
+    expect(await disabled.json()).toMatchObject({
+      status: "failed",
+      message: "预览素材生成失败，请重新生成",
+      assets: null,
+    });
+
+    const enabledForm = new FormData();
+    enabledForm.append("song_id", String(enabledSong.id));
+    enabledForm.append("track", "normal");
+    enabledForm.append("file", new File([await archiveBytes("preview-ready")], "chart.zip", { type: "application/zip" }));
+    process.env.PREVIEW_ENABLED = "true";
+    process.env.PREVIEW_PLAYER_URL = "https://preview.example/sdk/index.mjs";
+    process.env.PREVIEW_PLAYER_ORIGIN = "https://preview.example";
+    process.env.PREVIEW_RENDERER_URL = "";
+    resetSettingsCache();
+    const enabledUpload = await app.handle(new Request("http://localhost/api/v1/submissions", { method: "POST", headers: { cookie }, body: enabledForm }));
+    expect(enabledUpload.status).toBe(200);
+    const enabledSubmission = (await enabledUpload.json()) as { id: number };
+    const enabledPath = (db.query("SELECT storage_path FROM submissions WHERE id = ?").get(enabledSubmission.id) as { storage_path: string }).storage_path;
+    const manifestResponse = await app.handle(new Request(`http://localhost/api/v1/submissions/${enabledSubmission.id}/preview-manifest`, { headers: { cookie } }));
+    expect(manifestResponse.status).toBe(200);
+    const manifest = (await manifestResponse.json()) as {
+      status: string;
+      renderer_url: string;
+      player_url: string;
+      source_version: string;
+      expires_at: string;
+      assets: { maidata_url: string };
+    };
+    expect(manifest.status).toBe("ready");
+    expect(manifest.player_url).toBe("https://preview.example/sdk/index.mjs");
+    expect(manifest.renderer_url).toBe("https://preview.example/renderer/index.html");
+    const { createHash } = await import("node:crypto");
+    expect(manifest.source_version).toBe(createHash("sha256").update(enabledPath).digest("hex").slice(0, 16));
+    expect(manifest.expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}$/);
+    const asset = await app.handle(new Request(manifest.assets.maidata_url));
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("content-type")).toBe("text/plain; charset=utf-8");
   });
 });

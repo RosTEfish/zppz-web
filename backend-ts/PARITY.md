@@ -86,6 +86,9 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
+- Python preview-manifest requests return `processing` and finish in a background task. Bun builds the bundle before responding, so the first response can already be `ready` or `failed`.
+- Single guess and archive chart downloads on Bun still wrap the public package in an outer ZIP. Python returns the chart ZIP itself through `FileResponse`.
+- Uvicorn `server` and CORS `Vary: Origin` headers are omitted. They identify the Python process and are unused by the same-origin SPA and uncached nginx `/api/` proxy.
 - OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
 - Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
 - Webhook publication snapshots the first stored guess cover. Charts without a stored cover still publish `cover: null`.
@@ -113,4 +116,7 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 - Song create and update treat omitted `song_type` as `"A"`, matching FastAPI `SongCreate`.
 - Stored SQLite timestamps keep their microsecond text when read back. New `created_at` and session-expiry writes use Bun `Temporal` microseconds, matching Python's six-digit text.
 - Deprecated multipart routes stay in the OpenAPI export because main's FastAPI document already includes them.
-- JSZip stores already-compressed media and deflates text. `createFolders: false` keeps directory entries out of download archives, matching Python `zipfile`.
+- JSZip stores already-compressed media and deflates text. `createFolders: false` keeps directory entries out of download archives, matching Python `zipfile`. Download archives also use local ZIP timestamps and Unix mode `0644`. JSZip writes those timestamps from UTC getters, so the builder passes a Date whose UTC fields are the local wall time.
+- Submission and other `FileResponse` downloads use Starlette's Content-Disposition: `attachment; filename="chart.zip"` for ASCII names. Batch ZIP downloads keep Python's streaming `filename` plus `filename*` form.
+- Preview `source_version` is the first 16 hex characters of SHA-256 over the stored chart path. The frontend uses that value only as a preview reload key. Two servers produce the same version for the same stored path; independently stored charts can differ because the paths differ.
+- `server` and `Vary: Origin` stay unmatched. `server: uvicorn` identifies the Python process. The SPA calls the API on the same origin, and nginx does not cache `/api/` responses, so those headers are not part of the frontend or cache contract.

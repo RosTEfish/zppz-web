@@ -122,6 +122,7 @@ export async function chartZip(
   missing: number[],
   fileName: string,
   downloadToken?: string | null,
+  disposition: "stream" | "file" = "stream",
 ) {
   const entries = [];
   for (const chart of charts) {
@@ -144,5 +145,5 @@ export async function chartZip(
     }
   }
   if (missing.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(`缺少谱面：${missing.join(", ")}`), stored: false });
-  return zipResponse(await buildZip(entries), fileName, downloadToken);
+  return zipResponse(await buildZip(entries), fileName, downloadToken, disposition);
 }

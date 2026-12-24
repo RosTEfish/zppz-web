@@ -60,27 +60,47 @@ export function contentDisposition(fileName: string): string {
   return `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
 }
 
+/** Starlette FileResponse Content-Disposition for a download filename. */
+export function fileDownloadDisposition(fileName: string): string {
+  const quoted = pythonQuote(fileName);
+  if (quoted !== fileName) return `attachment; filename*=utf-8''${quoted}`;
+  return `attachment; filename="${fileName}"`;
+}
+
+function pythonQuote(value: string): string {
+  return Buffer.from(value, "utf8").reduce((encoded, byte) => {
+    const char = String.fromCharCode(byte);
+    if (/[A-Za-z0-9_.\-/]/.test(char)) return encoded + char;
+    return `${encoded}%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }, "");
+}
+
 export type ZipEntry = { name: string; data: Buffer; stored?: boolean };
 
 /** Build a ZIP archive. Media defaults to stored; text can be deflated. */
 export async function buildZip(entries: ZipEntry[]): Promise<Buffer> {
   const zip = new JSZip();
+  // JSZip writes DOS timestamps with UTC getters. Python zipfile writes local time.
+  const now = new Date();
+  const stamp = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()));
   for (const entry of entries) {
     const stored = entry.stored !== false;
     zip.file(entry.name, entry.data, {
       compression: stored ? "STORE" : "DEFLATE",
       binary: true,
       createFolders: false,
+      date: stamp,
+      unixPermissions: 0o100644,
     });
   }
   return Buffer.from(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", platform: "UNIX" }));
 }
 
-export function zipResponse(bytes: Buffer, fileName: string, downloadToken?: string | null): Response {
+export function zipResponse(bytes: Buffer, fileName: string, downloadToken?: string | null, disposition: "stream" | "file" = "stream"): Response {
   const headers: Record<string, string> = {
     ...DOWNLOAD_HEADERS,
     "content-type": "application/zip",
-    "Content-Disposition": contentDisposition(fileName),
+    "Content-Disposition": disposition === "file" ? fileDownloadDisposition(fileName) : contentDisposition(fileName),
     "Content-Length": String(bytes.length),
   };
   if (downloadToken && DOWNLOAD_TOKEN_PATTERN.test(downloadToken)) {
@@ -96,7 +116,7 @@ export function fileDownloadResponse(path: string, fileName: string): Response {
     headers: {
       ...DOWNLOAD_HEADERS,
       "content-type": "application/octet-stream",
-      "Content-Disposition": contentDisposition(fileName),
+      "Content-Disposition": fileDownloadDisposition(fileName),
       "Content-Length": String(statSync(path).size),
     },
   });

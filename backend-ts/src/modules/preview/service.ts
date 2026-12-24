@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getSettings } from "../../core/config.ts";
-import { utcNowSqlite } from "../../core/time.ts";
+import { formatNaiveJson, utcNowSqlite } from "../../core/time.ts";
 import { isExtractedStorage, loadManifest, materializedMembers } from "../storage/chartStorage.ts";
 import { getObjectStore, materializedObject } from "../storage/objectStorage.ts";
 import { extractAllArchiveMembers, prepareArchive } from "../guessGame/importer.ts";
@@ -31,6 +31,14 @@ export async function ensurePreviewBundle(
       now,
       existing.id,
     );
+  }
+  if (!getSettings().previewEnabled) {
+    db.query(
+      "UPDATE preview_bundles SET status = 'failed', error_message = ?, maidata_key = NULL, track_key = NULL, background_key = NULL, video_key = NULL, maidata_mime = NULL, track_mime = NULL, background_mime = NULL, video_mime = NULL, updated_at = ? WHERE event_id = ? AND source_type = ? AND source_id = ?",
+    ).run("预览素材生成失败，请重新生成", utcNowSqlite(), options.eventId, options.sourceType, options.sourceId);
+    return db
+      .query("SELECT * FROM preview_bundles WHERE event_id = ? AND source_type = ? AND source_id = ?")
+      .get(options.eventId, options.sourceType, options.sourceId) as Record<string, unknown>;
   }
   await buildPreview(db, options);
   return db
@@ -73,7 +81,7 @@ async function buildPreview(
       await store.putFile(key, files[name]!, mime);
       return key;
     };
-    const maidata = await put("maidata.txt", "text/plain");
+    const maidata = await put("maidata.txt", "text/plain; charset=utf-8");
     const trackName = files["track.mp3"] ? "track.mp3" : files["track.ogg"] ? "track.ogg" : "";
     const track = trackName ? await put(trackName, trackName.endsWith(".ogg") ? "audio/ogg" : "audio/mpeg") : null;
     const bgName = ["bg.jpg", "bg.png", "bg.webp"].find((name) => files[name]);
@@ -83,7 +91,7 @@ async function buildPreview(
     cleanup();
     db.query(
       `UPDATE preview_bundles SET status = 'ready', maidata_key = ?, track_key = ?, background_key = ?, video_key = ?,
-       maidata_mime = 'text/plain', track_mime = ?, background_mime = ?, video_mime = ?, video_status = ?, error_message = '', updated_at = ?
+       maidata_mime = 'text/plain; charset=utf-8', track_mime = ?, background_mime = ?, video_mime = ?, video_status = ?, error_message = '', updated_at = ?
        WHERE event_id = ? AND source_type = ? AND source_id = ?`,
     ).run(
       maidata,
@@ -110,6 +118,15 @@ async function buildPreview(
   }
 }
 
+function previewExpiry(ttlSeconds: number): { text: string; date: Date } {
+  const now = utcNowSqlite();
+  const parsed = new Date(`${now.replace(" ", "T")}Z`);
+  const expires = new Date(parsed.getTime() + ttlSeconds * 1000);
+  const fraction = (now.includes(".") ? now.slice(now.indexOf(".") + 1) : "000000").padEnd(6, "0").slice(0, 6);
+  const sqlite = `${expires.toISOString().slice(0, 19).replace("T", " ")}.${fraction}`;
+  return { text: formatNaiveJson(sqlite) ?? sqlite.replace(" ", "T"), date: expires };
+}
+
 export function manifestPayload(db: Database, bundle: Record<string, unknown>, baseUrl: string, selectedLevelSlot: number | null = null) {
   const settings = getSettings();
   const levels = (
@@ -133,16 +150,16 @@ export function manifestPayload(db: Database, bundle: Record<string, unknown>, b
     levels,
     assets: null,
     player_url: settings.previewPlayerUrl,
-    renderer_url: settings.previewRendererUrl || settings.previewPlayerUrl,
+    renderer_url: settings.previewRendererUrl,
     player_origin: settings.previewPlayerOrigin,
   };
   if (bundle.status !== "ready") return payload;
-  const expires = new Date(Date.now() + settings.previewUrlTtlSeconds * 1000);
+  const expiresAt = previewExpiry(settings.previewUrlTtlSeconds);
   const assetUrl = (key: unknown, mime: unknown) => {
     if (!key || !mime) return null;
-    return `${baseUrl}${settings.apiPrefix}/preview-assets/${signPreviewToken(String(key), String(mime), expires)}`;
+    return `${baseUrl}${settings.apiPrefix}/preview-assets/${signPreviewToken(String(key), String(mime), expiresAt.date)}`;
   };
-  payload.expires_at = expires.toISOString().replace(/\.\d{3}Z$/, "");
+  payload.expires_at = expiresAt.text;
   payload.assets = {
     maidata_url: assetUrl(bundle.maidata_key, bundle.maidata_mime),
     track_url: assetUrl(bundle.track_key, bundle.track_mime),
