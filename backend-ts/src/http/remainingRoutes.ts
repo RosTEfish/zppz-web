@@ -5,7 +5,7 @@ import { ApiError } from "../core/errors.ts";
 import { hashPassword } from "../core/password.ts";
 import { hasAdminAccess, hasRole, isOwner, publicUserPayload, SONG_POOL_IDENTITIES, USER_IDENTITIES, userPayload } from "../core/roles.ts";
 import { ensureRoles, loadUserWithRoles, optionalUser, requireUser, setUserRoles } from "../core/session.ts";
-import { setSessionCookie } from "./cookies.ts";
+import { setDownloadConfirmationCookie, setSessionCookie } from "./cookies.ts";
 import { resetAllData } from "../modules/admin/reset.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { phaseSchedule } from "./helpers.ts";
@@ -339,7 +339,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   })
   .get(
     "/api/v1/guess-game/charts/download.zip",
-    async ({ query }) => {
+    async ({ query, cookie }) => {
       const db = getDb();
       const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一张谱面", limitDetail: "一次最多选择 100 张谱面" })!;
       const eventId = currentEventId(db);
@@ -348,7 +348,8 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         .map((id) => db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(id, eventId) as Record<string, unknown> | null)
         .filter((row): row is Record<string, unknown> => Boolean(row && chartVisible(row, publicOnly)));
       const missing = ids.filter((id) => !charts.some((chart) => Number(chart.id) === id));
-      return guessBatchDownload(db, charts, missing, requireDownloadToken(query.download_token ?? null));
+      setDownloadConfirmationCookie(cookie, requireDownloadToken(query.download_token ?? null));
+      return guessBatchDownload(db, charts, missing);
     },
     { query: t.Object({ ids: t.String(), download_token: t.Optional(t.String()) }) },
   )
@@ -862,7 +863,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         const materialized = await materializedMembers(manifest);
         const entries = Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: memberCompressStored(name) }));
         materialized.cleanup();
-        return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)), null, "file");
+        return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)), "file");
       }
       return fileDownloadResponse(getObjectStore().pathFor(String(row.storage_path)), String(row.file_name));
     },
@@ -1178,12 +1179,12 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   )
   .post(
     "/api/v1/admin/reset",
-    async ({ request, body, set }) => {
+    async ({ request, body, cookie }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
       if (body.confirmation !== "清除全部数据") throw new ApiError(400, "请输入准确的确认词：清除全部数据");
       const result = await resetAllData(db);
-      setSessionCookie(set, null);
+      setSessionCookie(cookie, null);
       return result;
     },
     { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 100 }) }) },

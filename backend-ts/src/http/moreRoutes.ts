@@ -17,6 +17,7 @@ import { completeLegacyUpload } from "../modules/submissions/legacyUpload.ts";
 import { decodeSongPoolCsv, parseSongPoolCsv, writeSongPoolCsv } from "../modules/songPool/csv.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import { fileDownloadResponse, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
+import { setDownloadConfirmationCookie } from "./cookies.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { enqueueChartStorageDeletion, isExtractedStorage, loadManifest, materializedMembers, memberCompressStored, storePreparedChart, zipDownloadName } from "../modules/storage/chartStorage.ts";
@@ -87,7 +88,7 @@ async function downloadSubmission(row: Record<string, unknown>) {
     const entries = Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: memberCompressStored(name) }));
     materialized.cleanup();
     const { buildZip, zipResponse } = await import("./zipHelpers.ts");
-    return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)), null, "file");
+    return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)), "file");
   }
   return fileDownloadResponse(getObjectStore().pathFor(String(row.storage_path)), String(row.file_name));
 }
@@ -359,11 +360,12 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
   )
   .get(
     "/api/v1/admin/submissions/download.zip",
-    async ({ request, query }) => {
+    async ({ request, query, cookie }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
       const selected = selectAdminDownloads(db, query.ids, query.tracks, query.track);
-      return adminBatchDownload(db, selected.rows, requireDownloadToken(query.download_token ?? null));
+      setDownloadConfirmationCookie(cookie, requireDownloadToken(query.download_token ?? null));
+      return adminBatchDownload(db, selected.rows);
     },
     { query: t.Object({ ids: t.Optional(t.String()), tracks: t.Optional(t.String()), track: t.Optional(t.String()), download_token: t.Optional(t.String()) }) },
   )
@@ -405,13 +407,14 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
   )
   .get(
     "/api/v1/guess-archive/charts/download.zip",
-    async ({ query }) => {
+    async ({ query, cookie }) => {
       const db = getDb();
       const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一张谱面", limitDetail: "一次最多选择 100 张谱面" })!;
       const charts = ids
         .map((id) => db.query("SELECT guess_charts.* FROM guess_charts JOIN events ON events.id = guess_charts.event_id WHERE guess_charts.id = ? AND events.is_current = 0").get(id) as Record<string, unknown> | null)
         .filter((row): row is Record<string, unknown> => Boolean(row));
-      return archiveBatchDownload(db, charts, ids.filter((id) => !charts.some((chart) => Number(chart.id) === id)), requireDownloadToken(query.download_token ?? null));
+      setDownloadConfirmationCookie(cookie, requireDownloadToken(query.download_token ?? null));
+      return archiveBatchDownload(db, charts, ids.filter((id) => !charts.some((chart) => Number(chart.id) === id)));
     },
     { query: t.Object({ ids: t.String(), download_token: t.Optional(t.String()) }) },
   )

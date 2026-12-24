@@ -173,7 +173,10 @@ describe("remaining api routes", () => {
     const token = "a".repeat(32);
     const zip = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}&download_token=${token}`));
     expect(zip.status).toBe(200);
-    expect(zip.headers.get("set-cookie") ?? "").toContain(`zppz_download_${token}=1`);
+    const confirmation = zip.headers.get("set-cookie") ?? "";
+    expect(confirmation).toContain(`zppz_download_${token}=1`);
+    expect(confirmation.toLowerCase()).toContain("max-age=300");
+    expect(confirmation.toLowerCase()).toContain("path=/");
   });
 
   test("archive chart listing filters by submitter_user_id", async () => {

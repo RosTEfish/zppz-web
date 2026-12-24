@@ -1,7 +1,14 @@
 # Bun backend parity status (pre-cutover)
 
-Production still runs the Python backend. This file lists what the Bun tree
-already matches and what remains before a runtime switch.
+Production still runs the Python backend. This file lists functional behavior
+the Bun tree already covers and what remains before a runtime switch.
+
+As of 2026-12-24, exact external parity with Python is not required. Cookie
+attribute order or casing, Vary token order, ETag string format, `server:
+uvicorn`, inner JSZip version fields, gzip compressed length, and whether
+`Vary` includes `Accept-Encoding` when a body is not compressed are cosmetic
+and do not need to match Python. Framework and library built-ins are preferred
+over handwritten copies of those strings.
 
 ## Implemented
 
@@ -9,8 +16,8 @@ already matches and what remains before a runtime switch.
 - SQL migrations with `schema_migrations`, Alembic-head baseline, empty-db current schema
 - Historical Alembic databases can be upgraded by the SQL files, including a live upgrade from Alembic `0008_split_love_vote_quota` to `0021_domain_events`
 - Password dispatch: `$bcrypt-sha256$` compatibility only, ordinary `$2a$`/`$2b$`/`$2y$` bcrypt via `Bun.password.verify`, Argon2id via `Bun.password`, legacy upgrade on login
-- Session cookie `zppz_session` uses Starlette's `Set-Cookie` order: `HttpOnly; Max-Age=...; Path=/; SameSite=lax`. Logout keeps a quoted empty value and adds `expires` plus `Max-Age=0`. Request parsing still accepts the same cookie and the Bearer fallback.
-- Download confirmation cookies use `Max-Age=300; Path=/; SameSite=lax`.
+- Session cookie `zppz_session` is written through Elysia's cookie jar: name, session value, lifetime, `HttpOnly`, `Path=/`, `SameSite=lax`, and `Secure` when configured. Logout clears the cookie with `Max-Age=0`. Request parsing still accepts the same cookie and the Bearer fallback.
+- Download confirmation cookies are also written through Elysia's cookie jar: `zppz_download_<token>=1`, `Max-Age=300`, `Path=/`, `SameSite=lax`, and `Secure` when configured.
 - Wrong methods on known paths return HTTP 405 with `{"detail":"Method Not Allowed"}` and Starlette's `Allow` header. `/assets/*` allows `GET, HEAD`.
 - Admin reset follows Python's deletion order with foreign keys left on, clears contest data, and returns the Python reset payload plus the logout cookie.
 - Auth register/login/logout/me/profile/change-password and in-memory rate limits
@@ -90,17 +97,16 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
-- Inner chart ZIPs still come from JSZip, which writes version needed `10` and version made by `0x031E`. Python `zipfile` writes version needed `20` and version made by `0x0314`. JSZip has no option for those header fields, and this tree does not add a custom ZIP writer to rewrite them. Member data, compression, timestamps, and external attributes still match. Outer batch ZIPs use `@zip.js/zip.js` and match zipstream's data-descriptor flags, UTF-8 bit, omitted Unicode path extra field, version needed `20`, and version made by `0x0314`.
-- Uvicorn `server` is omitted. It identifies the Python process and is unused by the same-origin SPA and uncached nginx `/api/` proxy.
-- Starlette gzip middleware adds `Accept-Encoding` to `Vary` for eligible bodies of at least 512 bytes even when the response is not compressed. Bun currently adds `Accept-Encoding` only when it actually gzips the body. Gzipped SPA responses still use `Accept-Encoding, Origin`.
 - OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
 - Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
 - Webhook publication snapshots the first stored guess cover. Charts without a stored cover still publish `cover: null`.
 
+Cosmetic differences that no longer need matching work include Elysia cookie serialization (`Max-Age`/`Path` before `HttpOnly`, `SameSite=Lax`, unquoted logout value, epoch logout `Expires`), Vary token order, Starlette ETag formatting, omitted `server: uvicorn`, JSZip inner version fields, gzip compressed length, and Starlette adding `Accept-Encoding` to `Vary` for eligible uncompressed bodies.
+
 ## Handwritten pieces Elysia does not replace
 
 - `$bcrypt-sha256$` password verification stays custom. `Bun.password` does not verify Passlib's bcrypt-sha256 hashes. Ordinary bcrypt is verified with `Bun.password` only after that prefix check.
-- Session cookie reads stay in `extractToken` so the Bearer fallback remains available when the cookie is absent. Cookie writes cannot use Elysia's cookie jar: `cookie.serialize` emits `Max-Age` and `Path` before `HttpOnly`, capitalizes `SameSite=Lax`, leaves a logout value unquoted, and writes logout `Expires` as the Unix epoch. Starlette writes `HttpOnly; Max-Age=...; Path=/; SameSite=lax`, quotes the empty logout value, and uses the current GMT time for logout `expires`. The download confirmation cookie has the same `SameSite=Lax` limitation, so that header is also written directly.
+- Session cookie reads stay in `extractToken` so the Bearer fallback remains available when the cookie is absent. Cookie writes use Elysia's cookie jar.
 - A parent `.env` is still read when the process starts from `backend-ts` and the working directory has no `.env`. Bun loads only the working-directory file.
 - CORS and the apex redirect stay in `onRequest`. `@elysiajs/cors` 1.4.3 can set origins, credentials, methods, and `maxAge`, but its preflight handler always returns 204 with an empty body, adds allow-methods and allow-headers on simple responses, answers a disallowed preflight with 204, and answers OPTIONS without Origin with 204. Starlette returns 200 `OK`, omits those simple-response CORS method headers, returns 400 `Disallowed CORS origin`, lets OPTIONS without Origin fall through to 405, sends the preflight `Vary` list, and adds `Access-Control-Allow-Credentials: true` on every response that carries an Origin, including a disallowed origin. The plugin cannot express that contract, so CORS stays configured in `onRequest` to match Starlette.
 - Static file serving stays custom so cache headers, gzip skipping, and the SPA fallback match the current frontend hosting behavior. `@elysiajs/static` is not used.
@@ -128,4 +134,4 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 - Outer batch archives follow zipstream: stored members, a data descriptor, the UTF-8 flag only when the member name is not ASCII, and no Info-ZIP Unicode Path extra field. The in-memory `_下载报告.txt` entry uses zipstream's `writestr` external attribute `25165824`.
 - Preview manifest requests create a `processing` bundle and finish in the background. With `PREVIEW_ENABLED=false`, the first response is `processing` / `预览素材准备中`, then `failed` / `预览素材生成失败，请重新生成`. The stored `error_code` is `preview_build_failed`.
 - Preview `source_version` is the first 16 hex characters of SHA-256 over the stored chart path. The frontend uses that value only as a preview reload key. Two servers produce the same version for the same stored path; independently stored charts can differ because the paths differ.
-- `server: uvicorn` stays unmatched. It identifies the Python process. The SPA calls the API on the same origin, and nginx does not cache `/api/` responses, so that header is not part of the frontend or cache contract.
+- `server: uvicorn` is omitted. It identifies the Python process and is unused by the same-origin SPA and uncached nginx `/api/` proxy.

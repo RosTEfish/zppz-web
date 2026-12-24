@@ -8,7 +8,7 @@ import { closeDb, openDatabase, setDb } from "../src/db/client.ts";
 import { prepareDatabase } from "../src/db/prepare.ts";
 import { createApp } from "../src/http/app.ts";
 import { resetLoginAttempts } from "../src/modules/auth/rateLimit.ts";
-import { buildZip, zipResponse } from "../src/modules/storage/downloads.ts";
+import { buildZip } from "../src/modules/storage/downloads.ts";
 import { mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { jsonDecodeOffset } from "../src/http/jsonOffset.ts";
 import { verifyPassword } from "../src/core/password.ts";
@@ -45,6 +45,17 @@ async function login(app: ReturnType<typeof createApp>, userCode: string, passwo
 
 async function setPhase(db: ReturnType<typeof openDatabase>, phase: string) {
   db.query("UPDATE event_settings SET phase_mode = 'manual', manual_phase = ?").run(phase);
+}
+
+function cookieParts(header: string): { name: string; value: string; attrs: string } {
+  const [pair = "", ...rest] = header.split(";");
+  const eq = pair.indexOf("=");
+  const rawValue = eq >= 0 ? pair.slice(eq + 1).trim() : "";
+  return {
+    name: eq >= 0 ? pair.slice(0, eq).trim() : pair.trim(),
+    value: rawValue.replace(/^"(.*)"$/, "$1"),
+    attrs: rest.join(";").toLowerCase(),
+  };
 }
 
 function starletteEtag(path: string): string {
@@ -142,6 +153,7 @@ afterEach(() => {
   delete process.env.PREVIEW_PLAYER_URL;
   delete process.env.PREVIEW_PLAYER_ORIGIN;
   delete process.env.PREVIEW_RENDERER_URL;
+  delete process.env.SECURE_COOKIES;
   resetSettingsCache();
 });
 
@@ -229,7 +241,7 @@ describe("python parity contracts", () => {
     expect(((await offset.json()) as { detail: Array<{ type: string }> }).detail[0]?.type).toBe("greater_than_equal");
   });
 
-  test("session cookie keeps Python attributes and Bearer still works", async () => {
+  test("session cookie keeps functional attributes and Bearer still works", async () => {
     const { app } = await withApp();
     const loginResponse = await app.handle(
       new Request("http://localhost/api/v1/auth/login", {
@@ -239,18 +251,23 @@ describe("python parity contracts", () => {
       }),
     );
     const cookie = loginResponse.headers.get("set-cookie") ?? "";
-    expect(cookie).toContain("zppz_session=");
-    expect(cookie).toContain("HttpOnly");
-    expect(cookie.toLowerCase()).toContain("samesite=lax");
-    expect(cookie).toContain("Path=/");
-    expect(cookie).toMatch(/Max-Age=\d+/);
-    const token = cookie.split(";")[0]?.split("=").slice(1).join("=") ?? "";
-    const me = await app.handle(new Request("http://localhost/api/v1/auth/me", { headers: { authorization: `Bearer ${token}` } }));
+    const loginCookie = cookieParts(cookie);
+    expect(loginCookie.name).toBe("zppz_session");
+    expect(loginCookie.value.length).toBeGreaterThan(0);
+    expect(loginCookie.attrs).toContain("httponly");
+    expect(loginCookie.attrs).toContain("samesite=lax");
+    expect(loginCookie.attrs).toContain("path=/");
+    expect(loginCookie.attrs).toMatch(/max-age=\d+/);
+    expect(loginCookie.attrs).not.toContain("secure");
+    const me = await app.handle(new Request("http://localhost/api/v1/auth/me", { headers: { authorization: `Bearer ${loginCookie.value}` } }));
     expect(me.status).toBe(200);
     const logout = await app.handle(new Request("http://localhost/api/v1/auth/logout", { method: "POST", headers: { cookie } }));
-    const cleared = logout.headers.get("set-cookie") ?? "";
-    expect(cleared).toContain("Max-Age=0");
-    expect(cleared).toContain("HttpOnly");
+    const cleared = cookieParts(logout.headers.get("set-cookie") ?? "");
+    expect(cleared.name).toBe("zppz_session");
+    expect(cleared.attrs).toContain("max-age=0");
+    expect(cleared.attrs).toContain("httponly");
+    expect(cleared.attrs).toContain("path=/");
+    expect((await app.handle(new Request("http://localhost/api/v1/auth/me", { headers: { cookie } }))).status).toBe(401);
   });
 
   test("admin roles follow SQLAlchemy relationship order", async () => {
@@ -1132,7 +1149,7 @@ describe("python parity contracts", () => {
     expect(bootstrap.headers.get("vary")).toBe("Cookie, Origin");
   });
 
-  test("gzip SPA Vary order, missing asset 404, and session cookies match Python", async () => {
+  test("gzip SPA Vary order, missing asset 404, and session cookies stay functional", async () => {
     const { app } = await withApp();
     const index = await app.handle(new Request("http://localhost/", { headers: { "accept-encoding": "gzip" } }));
     expect(index.status).toBe(200);
@@ -1156,10 +1173,21 @@ describe("python parity contracts", () => {
       }),
     );
     const loginCookie = loginResponse.headers.get("set-cookie") ?? "";
-    expect(loginCookie).toMatch(/^zppz_session=[^;]+; HttpOnly; Max-Age=604800; Path=\/; SameSite=lax$/);
+    const session = cookieParts(loginCookie);
+    expect(session.name).toBe("zppz_session");
+    expect(session.value.length).toBeGreaterThan(0);
+    expect(session.attrs).toContain("httponly");
+    expect(session.attrs).toContain("max-age=604800");
+    expect(session.attrs).toContain("path=/");
+    expect(session.attrs).toContain("samesite=lax");
+    expect((await app.handle(new Request("http://localhost/api/v1/auth/me", { headers: { cookie: loginCookie } }))).status).toBe(200);
     const logout = await app.handle(new Request("http://localhost/api/v1/auth/logout", { method: "POST", headers: { cookie: loginCookie } }));
-    const logoutCookie = logout.headers.get("set-cookie") ?? "";
-    expect(logoutCookie).toMatch(/^zppz_session=""; expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; HttpOnly; Max-Age=0; Path=\/; SameSite=lax$/);
+    const logoutCookie = cookieParts(logout.headers.get("set-cookie") ?? "");
+    expect(logoutCookie.name).toBe("zppz_session");
+    expect(logoutCookie.attrs).toContain("max-age=0");
+    expect(logoutCookie.attrs).toContain("httponly");
+    expect(logoutCookie.attrs).toContain("path=/");
+    expect((await app.handle(new Request("http://localhost/api/v1/auth/me", { headers: { cookie: loginCookie } }))).status).toBe(401);
   });
 
   test("error responses send Vary Origin", async () => {
@@ -1286,9 +1314,12 @@ describe("python parity contracts", () => {
     expect(payload.event_id).toBe(event.id);
     expect(payload.event_name).toBe(event.name);
     expect(payload.event_slug).toBe(event.slug);
-    expect(reset.headers.get("set-cookie") ?? "").toMatch(
-      /^zppz_session=""; expires=[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT; HttpOnly; Max-Age=0; Path=\/; SameSite=lax$/,
-    );
+    const cleared = cookieParts(reset.headers.get("set-cookie") ?? "");
+    expect(cleared.name).toBe("zppz_session");
+    expect(cleared.attrs).toContain("max-age=0");
+    expect(cleared.attrs).toContain("httponly");
+    expect(cleared.attrs).toContain("path=/");
+    expect((await app.handle(new Request("http://localhost/api/v1/auth/me", { headers: { cookie } }))).status).toBe(401);
     expect((db.query("SELECT COUNT(*) AS n FROM songs").get() as { n: number }).n).toBe(0);
     expect((db.query("SELECT COUNT(*) AS n FROM draw_assignments").get() as { n: number }).n).toBe(0);
     expect((db.query("SELECT COUNT(*) AS n FROM swap_request_items").get() as { n: number }).n).toBe(0);
@@ -1297,9 +1328,57 @@ describe("python parity contracts", () => {
     expect(db.query("SELECT id FROM users WHERE user_code = 'admin'").get()).toBeTruthy();
   });
 
-  test("download confirmation cookie matches Python SameSite and attribute order", async () => {
+  test("download confirmation cookie keeps name, value, lifetime, and path", async () => {
+    const { app, db } = await withApp();
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "cookie-user", qq_id: "10011", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "Cookie");
+    await setPhase(db, "guess");
+    const chart = db.query("SELECT id FROM guess_charts WHERE source_submission_id = ?").get(submission.id) as { id: number };
     const token = "a".repeat(32);
-    const response = zipResponse(Buffer.from("PK"), "chart.zip", token);
-    expect(response.headers.get("set-cookie")).toBe(`zppz_download_${token}=1; Max-Age=300; Path=/; SameSite=lax`);
+    const zip = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}&download_token=${token}`));
+    expect(zip.status).toBe(200);
+    const confirmation = cookieParts(zip.headers.get("set-cookie") ?? "");
+    expect(confirmation.name).toBe(`zppz_download_${token}`);
+    expect(confirmation.value).toBe("1");
+    expect(confirmation.attrs).toContain("max-age=300");
+    expect(confirmation.attrs).toContain("path=/");
+    expect(confirmation.attrs).toContain("samesite=lax");
+    expect(confirmation.attrs).not.toContain("httponly");
+    expect(confirmation.attrs).not.toContain("secure");
+  });
+
+  test("session and download cookies set Secure when configured", async () => {
+    process.env.SECURE_COOKIES = "true";
+    resetSettingsCache();
+    const { app, db } = await withApp();
+    const loginResponse = await app.handle(
+      new Request("http://localhost/api/v1/auth/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "admin", password: "change-me-please" }),
+      }),
+    );
+    expect(cookieParts(loginResponse.headers.get("set-cookie") ?? "").attrs).toContain("secure");
+    const register = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "secure-user", qq_id: "10012", password: "secret1", identity: "participant" }),
+      }),
+    );
+    const cookie = register.headers.get("set-cookie") ?? "";
+    const submission = await uploadChart(app, db, cookie, "Secure");
+    await setPhase(db, "guess");
+    const chart = db.query("SELECT id FROM guess_charts WHERE source_submission_id = ?").get(submission.id) as { id: number };
+    const token = "b".repeat(32);
+    const zip = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}&download_token=${token}`));
+    expect(cookieParts(zip.headers.get("set-cookie") ?? "").attrs).toContain("secure");
   });
 });

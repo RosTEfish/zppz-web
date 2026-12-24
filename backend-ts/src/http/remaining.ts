@@ -155,7 +155,7 @@ export async function guessChartDownload(db: ReturnType<typeof getDb>, chart: Re
   const source = extractedGuessSource(db, chart);
   if (!source) throw new ApiError(404, "该谱面没有可下载的投稿文件");
   const bytes = await buildChartZip(source.storagePath, "public");
-  return zipResponse(bytes, chartDownloadName(chart, "chart-package.zip"), null, "file");
+  return zipResponse(bytes, chartDownloadName(chart, "chart-package.zip"), "file");
 }
 
 export async function guessChartMetadata(db: ReturnType<typeof getDb>, chart: Record<string, unknown>) {
@@ -174,7 +174,7 @@ export async function archiveChartDownload(db: ReturnType<typeof getDb>, chart: 
   const source = extractedArchiveSource(db, chart);
   if (!source) throw new ApiError(404, "该谱面没有可下载的原始文件");
   const bytes = await buildChartZip(source.storagePath, "original");
-  return zipResponse(bytes, chartDownloadName(chart, zipDownloadName(source.fileName)), null, "file");
+  return zipResponse(bytes, chartDownloadName(chart, zipDownloadName(source.fileName)), "file");
 }
 
 export async function archiveChartMetadata(db: ReturnType<typeof getDb>, chart: Record<string, unknown>) {
@@ -226,10 +226,9 @@ export async function guessBatchDownload(
   db: ReturnType<typeof getDb>,
   charts: Array<Record<string, unknown>>,
   missing: number[],
-  downloadToken?: string | null,
 ) {
   const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
-  return zipResponse(await buildStreamingZip(entries), "guess-charts.zip", downloadToken);
+  return zipResponse(await buildStreamingZip(entries), "guess-charts.zip");
 }
 
 export async function guessBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
@@ -247,10 +246,9 @@ export async function archiveBatchDownload(
   db: ReturnType<typeof getDb>,
   charts: Array<Record<string, unknown>>,
   missing: number[],
-  downloadToken?: string | null,
 ) {
   const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
-  return zipResponse(await buildStreamingZip(entries), "archive-charts.zip", downloadToken);
+  return zipResponse(await buildStreamingZip(entries), "archive-charts.zip");
 }
 
 export async function archiveBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
@@ -322,8 +320,8 @@ async function adminSubmissionEntries(db: ReturnType<typeof getDb>, rows: Array<
   return entries;
 }
 
-export async function adminBatchDownload(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>, downloadToken?: string | null) {
-  return zipResponse(await buildStreamingZip(await adminSubmissionEntries(db, rows)), "submissions.zip", downloadToken);
+export async function adminBatchDownload(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>) {
+  return zipResponse(await buildStreamingZip(await adminSubmissionEntries(db, rows)), "submissions.zip");
 }
 
 export async function adminBatchMetadata(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>, downloadUrl: string) {

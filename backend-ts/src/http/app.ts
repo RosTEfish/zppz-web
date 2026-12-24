@@ -393,7 +393,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     })
     .get("/health", () => ({ status: "ok" }))
     .get("/openapi.json", async () => buildOpenApiDocument())
-    .post("/api/v1/auth/register", async ({ request, set, body }) => {
+    .post("/api/v1/auth/register", async ({ request, set, body, cookie }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
       if (enforceIp) {
@@ -417,7 +417,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const fresh = loadUserWithRoles(db, user.id)!;
       const session = issueSession(db, fresh);
       set.status = 201;
-      setSessionCookie(set, session.token);
+      setSessionCookie(cookie, session.token);
       return { user: userPayload(fresh) };
     }, {
       body: t.Object({
@@ -427,7 +427,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         identity: t.Optional(t.String()),
       }),
     })
-    .post("/api/v1/auth/login", async ({ request, set, body }) => {
+    .post("/api/v1/auth/login", async ({ request, body, cookie }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request);
       const userCode = body.user_code;
@@ -445,13 +445,13 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       if (!user.is_active) throw new ApiError(403, "账号已停用");
       clearLoginFailures(ip, userCode);
       const session = issueSession(db, user);
-      setSessionCookie(set, session.token);
+      setSessionCookie(cookie, session.token);
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
     }, { body: t.Object({ user_code: t.String(), password: t.String() }) })
-    .post("/api/v1/auth/logout", ({ request, set }) => {
+    .post("/api/v1/auth/logout", ({ request, cookie }) => {
       const db = getDb();
       revokeRequestSession(db, request);
-      setSessionCookie(set, null);
+      setSessionCookie(cookie, null);
       return { message: "已退出登录" };
     })
     .get("/api/v1/auth/me", ({ request }) => {

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import JSZip from "jszip";
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js";
 import { ApiError } from "../../core/errors.ts";
-import { getSettings } from "../../core/config.ts";
 
 export const DOWNLOAD_HEADERS = {
   "Cache-Control": "private, no-store",
@@ -144,22 +143,18 @@ export function fileStatHeaders(path: string): Record<string, string> {
   };
 }
 
-export function zipResponse(bytes: Buffer, fileName: string, downloadToken?: string | null, disposition: "stream" | "file" = "stream"): Response {
-  if (disposition === "file") return generatedFileResponse(bytes, fileName, downloadToken);
+export function zipResponse(bytes: Buffer, fileName: string, disposition: "stream" | "file" = "stream"): Response {
+  if (disposition === "file") return generatedFileResponse(bytes, fileName);
   const headers: Record<string, string> = {
     ...DOWNLOAD_HEADERS,
     "content-type": "application/zip",
     "Content-Disposition": contentDisposition(fileName),
     "Content-Length": String(bytes.length),
   };
-  if (downloadToken && DOWNLOAD_TOKEN_PATTERN.test(downloadToken)) {
-    const secure = getSettings().secureCookies ? "; Secure" : "";
-    headers["set-cookie"] = `${DOWNLOAD_COOKIE_PREFIX}${downloadToken}=1; Max-Age=${DOWNLOAD_CONFIRMATION_SECONDS}; Path=/; SameSite=lax${secure}`;
-  }
   return new Response(bytes, { headers });
 }
 
-function generatedFileResponse(bytes: Buffer, fileName: string, downloadToken?: string | null): Response {
+function generatedFileResponse(bytes: Buffer, fileName: string): Response {
   const dir = mkdtempSync(join(tmpdir(), "zppz-chart-zip-"));
   const path = join(dir, "chart.zip");
   try {
@@ -170,10 +165,6 @@ function generatedFileResponse(bytes: Buffer, fileName: string, downloadToken?: 
       "content-type": "application/zip",
       "Content-Disposition": fileDownloadDisposition(fileName),
     };
-    if (downloadToken && DOWNLOAD_TOKEN_PATTERN.test(downloadToken)) {
-      const secure = getSettings().secureCookies ? "; Secure" : "";
-      headers["set-cookie"] = `${DOWNLOAD_COOKIE_PREFIX}${downloadToken}=1; Max-Age=${DOWNLOAD_CONFIRMATION_SECONDS}; Path=/; SameSite=lax${secure}`;
-    }
     return new Response(bytes, { headers });
   } finally {
     rmSync(dir, { recursive: true, force: true });
