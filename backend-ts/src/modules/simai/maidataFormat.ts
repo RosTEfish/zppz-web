@@ -4,35 +4,10 @@ import {
   ChartNormalizationOptions,
   normalizeChartText,
 } from "./chartNormalization.ts";
+import { decodeMaidataBytes } from "./decodeMaidata.ts";
 
 const INOTE_PATTERN =
   /(^&inote_([1-7])=)([\s\S]*?)(?=^&[A-Za-z0-9_]+=|(?![\s\S]))/gim;
-
-function decodeWith(raw: Uint8Array, encoding: string): string | null {
-  try {
-    return new TextDecoder(encoding, { fatal: true }).decode(raw);
-  } catch {
-    return null;
-  }
-}
-
-function decodeUtf8Sig(raw: Uint8Array): string | null {
-  const text = decodeWith(raw, "utf-8");
-  if (text === null) return null;
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-}
-
-function decodeMaidata(raw: Uint8Array): string {
-  const utf8Sig = decodeUtf8Sig(raw);
-  if (utf8Sig !== null) return utf8Sig;
-  const utf8 = decodeWith(raw, "utf-8");
-  if (utf8 !== null) return utf8;
-  const shiftJis = decodeWith(raw, "shift_jis");
-  if (shiftJis !== null) return shiftJis;
-  const gbk = decodeWith(raw, "gbk");
-  if (gbk !== null) return gbk;
-  throw new Error("maidata.txt 编码无法识别");
-}
 
 function stripCrLfEnds(text: string): string {
   let start = 0;
@@ -71,7 +46,7 @@ export function formatMaidataText(
 
 export function formatMaidataBytes(raw: Uint8Array): Uint8Array {
   /** Decode, format inote bodies, and re-encode as UTF-8. */
-  const text = decodeMaidata(raw);
+  const text = decodeMaidataBytes(raw);
   const formatted = formatMaidataText(text);
   return new TextEncoder().encode(formatted);
 }

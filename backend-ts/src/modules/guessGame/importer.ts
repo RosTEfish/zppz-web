@@ -4,6 +4,7 @@ import { basename, extname, join } from "node:path";
 import { MP3 } from "jamp3";
 import { parseBuffer } from "music-metadata";
 import sharp from "sharp";
+import { decodeMaidataBytes } from "../simai/decodeMaidata.ts";
 import { extractListedMembers, listArchiveMembers, MISSING_SEVENZIP_ERROR, type ListedMember } from "./sevenzip.ts";
 
 export const SUPPORTED_ARCHIVE_SUFFIXES = new Set([".zip", ".7z", ".rar"]);
@@ -154,15 +155,11 @@ export function extractAllArchiveMembers(path: string, destination: string): Rec
 }
 
 export function decodeMaidata(raw: Buffer): string {
-  for (const encoding of ["utf-8", "shift_jis", "gbk"] as const) {
-    try {
-      const text = new TextDecoder(encoding, { fatal: true }).decode(raw[0] === 0xef && raw[1] === 0xbb && raw[2] === 0xbf ? raw.subarray(3) : raw);
-      return text;
-    } catch {
-      // try next
-    }
+  try {
+    return decodeMaidataBytes(raw);
+  } catch {
+    throw new ArchiveParseError("maidata.txt 编码无法识别");
   }
-  throw new ArchiveParseError("maidata.txt 编码无法识别");
 }
 
 function fieldValue(line: string): string {
@@ -230,7 +227,7 @@ async function mp3AcceptedByMutagenRules(path: string): Promise<boolean> {
   return tagged || frames >= 2;
 }
 
-async function audioDuration(path: string, name: string): Promise<number> {
+export async function audioDuration(path: string, name: string): Promise<number> {
   const label = basename(name);
   const ogg = extname(name).toLowerCase() === ".ogg";
   try {

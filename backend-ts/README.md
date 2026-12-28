@@ -15,6 +15,16 @@ bun src/cli/exportOpenapi.ts
 bun src/cli/manage.ts migrate-extracted-charts --dry-run
 ```
 
+Compare a freshly prepared local database against Python, then compare audio
+duration and maidata formatting on local fixtures:
+
+```bash
+PYTHONPATH=/path/to/python/deps python3 scripts/compare_backends.py --self-check
+PYTHONPATH=/path/to/python/deps python3 scripts/compare_backends.py
+```
+
+The production database is not used.
+
 Local Compose builds this tree for the API and workers. Production deploys
 use `scripts/deploy_remote.sh`, which starts Python unless `BACKEND_RUNTIME=bun`.
 `tests/deploy.test.ts` runs that script against a temporary directory with

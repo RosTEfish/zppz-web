@@ -37,7 +37,7 @@ over handwritten copies of those strings.
 - Guess and archive chart downloads, including public versus original ZIP contents and Python download names
 - Local and R2 object storage adapters, signed preview tokens, and chart and batch ZIP downloads written from disk through `@zip.js/zip.js`
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
-- maidata normalization, audio duration via `music-metadata`, and MP3 acceptance via `jamp3` frame and Xing/Info checks that follow mutagen's sync rules, 7z/zip/rar extraction through the official `7z` CLI
+- maidata normalization, including Python's `utf-8-sig`, `utf-8`, `shift_jis`, and `gbk` decode order and the same accepted Shift_JIS and GBK byte sequences, audio duration via `music-metadata`, and MP3 acceptance via `jamp3` frame and Xing/Info checks that follow mutagen's sync rules, 7z/zip/rar extraction through the official `7z` CLI
 - JSON API responses, including 422 errors, use `Content-Type: application/json`, matching Starlette. Static asset Content-Type values are unchanged.
 - OpenAPI path membership comes from the Elysia route inventory. Operation schemas, including request bodies, query parameters, and response models, come from the FastAPI contest catalog so `frontend/src/api/generated.ts` stays the same as main.
 - FastAPI-style 422 payloads for missing JSON fields, query bounds, and invalid JSON. Invalid JSON `loc` includes the decode offset.
@@ -56,6 +56,15 @@ over handwritten copies of those strings.
 - Event streams end when the client disconnects, the session expires or the account is deactivated.
 
 ## Live Python/Bun comparison
+
+`scripts/compare_backends.py` reruns the local comparison. It prepares a fresh
+SQLite database, copies it, and compares Python with Bun. `--self-check`
+compares two Python instances. `--media-only` compares audio duration and
+maidata formatting on local fixtures. The production database is not copied.
+
+A rerun on this tree matched Python for the HTTP write sequence, the database
+snapshot, CBR/VBR MP3, Vorbis and Opus Ogg, truncated and damaged audio, and
+the maidata cases in that script, including GBK and Shift_JIS.
 
 Fresh copies of one locally prepared SQLite database were compared over HTTP.
 The production database was not copied.

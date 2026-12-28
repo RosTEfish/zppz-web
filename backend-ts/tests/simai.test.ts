@@ -189,5 +189,18 @@ describe("formatMaidataBytes", () => {
     expect(new TextDecoder().decode(formatMaidataBytes(gbk))).toBe(
       "&title=你好世界\n&inote_4={16}1h[24:3],,,, ,,,, ,,,, ,,,,\nE\n",
     );
+
+    // These GBK bytes are also accepted by the WHATWG Shift_JIS decoder.
+    const gbkArtist = new Uint8Array([
+      ...new TextEncoder().encode("&title=Demo\n&artist="),
+      0xd2,
+      0xd5,
+      0xca,
+      0xf5,
+      0xbc,
+      0xd2,
+      ...new TextEncoder().encode("\n&inote_4=1,,,,\n"),
+    ]);
+    expect(new TextDecoder().decode(formatMaidataBytes(gbkArtist))).toContain("&artist=艺术家\n");
   });
 });
