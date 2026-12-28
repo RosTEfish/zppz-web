@@ -33,7 +33,7 @@ over handwritten copies of those strings.
 - Saving the phase schedule rejects duplicate, inverted and overlapping windows with 422, keeps phase row ids, and moves the window of an open swap round in the same transaction. Editing the event while submissions are open checks that the song pool is complete.
 - The global draw requires a complete song pool, repairs a partial allocation and keeps the replaced rows, and runs once registration has closed even when the schedule has no guess phase. A redraw is refused after the first submission. Stage2 rolls refuse a closed window, and returned songs are not treated as a missing allocation.
 - Unexpected errors are logged with their stack. With `SENTRY_DSN` set, the server and both workers report through `@sentry/bun`, which is loaded only then. Slow requests and `contest_signals` are logged, and `/api/v1/admin/metrics` uses the names in the main README.
-- Bundled asset sync, including background WebP conversion and cover thumbnails
+- Bundled asset sync, including background WebP conversion and cover thumbnails. CMYK JPEG covers are decoded with jpeg-js so the thumbnail colors match Pillow. Thumbnail generation allows up to twice Pillow's `MAX_IMAGE_PIXELS`, and refuses a larger image, matching `ensure_cover_thumbnail`. Cover upload still rejects an image above `MAX_IMAGE_PIXELS`.
 - Guess and archive chart downloads, including public versus original ZIP contents and Python download names
 - Local and R2 object storage adapters, signed preview tokens, and chart and batch ZIP downloads written from disk through `@zip.js/zip.js`
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
@@ -60,7 +60,9 @@ over handwritten copies of those strings.
 `scripts/compare_backends.py` reruns the local comparison. It prepares a fresh
 SQLite database, copies it, and compares Python with Bun. `--self-check`
 compares two Python instances. `--media-only` compares audio duration and
-maidata formatting on local fixtures. The production database is not copied.
+maidata formatting on local fixtures. `--thumbnails-only` compares cover
+thumbnails, including CMYK JPEG and the pixel limit. The production database
+is not copied.
 
 A rerun on this tree matched Python for the HTTP write sequence, the database
 snapshot, CBR/VBR MP3, Vorbis and Opus Ogg, truncated and damaged audio, and

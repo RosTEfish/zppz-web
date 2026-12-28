@@ -21,6 +21,7 @@ duration and maidata formatting on local fixtures:
 ```bash
 PYTHONPATH=/path/to/python/deps python3 scripts/compare_backends.py --self-check
 PYTHONPATH=/path/to/python/deps python3 scripts/compare_backends.py
+PYTHONPATH=/path/to/python/deps python3 scripts/compare_backends.py --thumbnails-only
 ```
 
 The production database is not used.

@@ -632,6 +632,142 @@ print(json.dumps(out))
     return json.loads(result.stdout)
 
 
+def python_thumbnails(fixtures: dict[str, Path]) -> list[dict]:
+    env = python_env({"DATA_DIR": "/tmp/zppz-compare-media-py", "DATABASE_URL": "sqlite:////tmp/zppz-compare-media-py/zppz_v2.db", "SECRET_KEY": SECRET, "ADMIN_SEED_PASSWORD": ADMIN_PASSWORD})
+    Path("/tmp/zppz-compare-media-py").mkdir(parents=True, exist_ok=True)
+    script = r"""
+import json, shutil, sys
+from pathlib import Path
+from PIL import Image
+from app.modules.guess_game.importer import ensure_cover_thumbnail
+items = json.loads(sys.stdin.read())
+out = []
+for item in items:
+    source = Path(item["path"])
+    dest = Path(item["work"]) / source.name
+    shutil.copyfile(source, dest)
+    try:
+        thumb = ensure_cover_thumbnail(dest)
+    except Exception as exc:
+        out.append({"name": item["name"], "ok": False, "error": type(exc).__name__})
+        continue
+    if thumb is None:
+        out.append({"name": item["name"], "ok": False, "error": "none"})
+        continue
+    with Image.open(thumb) as image:
+        rgb = image.convert("RGB")
+        pixel = rgb.getpixel((rgb.size[0] // 2, rgb.size[1] // 2))
+        out.append({"name": item["name"], "ok": True, "size": list(rgb.size), "pixel": list(pixel)})
+print(json.dumps(out))
+"""
+    work = Path("/tmp/zppz-compare-thumbs-py")
+    work.mkdir(parents=True, exist_ok=True)
+    payload = [{"name": name, "path": str(path), "work": str(work)} for name, path in fixtures.items()]
+    result = subprocess.run(
+        [python_bin(), "-c", script],
+        cwd=BACKEND,
+        env=env,
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def bun_thumbnails(fixtures: dict[str, Path]) -> list[dict]:
+    work = Path("/tmp/zppz-compare-thumbs-bun")
+    work.mkdir(parents=True, exist_ok=True)
+    script = r"""
+import { copyFileSync } from "node:fs";
+import { join } from "node:path";
+import sharp from "sharp";
+import { ensureCoverThumbnail } from "./src/modules/assets/sync.ts";
+const items = JSON.parse(await Bun.stdin.text());
+const out = [];
+for (const item of items) {
+  const dest = join(item.work, item.name);
+  copyFileSync(item.path, dest);
+  try {
+    const thumb = await ensureCoverThumbnail(dest);
+    if (!thumb) {
+      out.push({ name: item.name, ok: false, error: "none" });
+      continue;
+    }
+    const { data, info } = await sharp(thumb).raw().toBuffer({ resolveWithObject: true });
+    const x = Math.floor(info.width / 2);
+    const y = Math.floor(info.height / 2);
+    const i = (y * info.width + x) * info.channels;
+    out.push({ name: item.name, ok: true, size: [info.width, info.height], pixel: [data[i], data[i+1], data[i+2]] });
+  } catch (error) {
+    out.push({ name: item.name, ok: false, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+console.log(JSON.stringify(out));
+"""
+    payload = [{"name": name, "path": str(path), "work": str(work)} for name, path in fixtures.items()]
+    result = subprocess.run(
+        [bun_bin(), "-e", script],
+        cwd=BACKEND_TS,
+        env=env_for(Path("/tmp/zppz-compare-media-bun"), 8000),
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def write_thumbnail_fixtures(directory: Path) -> dict[str, Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    script = r"""
+from pathlib import Path
+from PIL import Image
+out = Path("/tmp/zppz-compare-thumb-src")
+out.mkdir(parents=True, exist_ok=True)
+Image.new("RGB", (1200, 800), (20, 90, 200)).save(out / "rgb.png")
+Image.new("RGBA", (400, 300), (20, 90, 200, 80)).save(out / "rgba.png")
+Image.new("CMYK", (800, 500), (0, 180, 200, 20)).save(out / "cmyk.jpg", format="JPEG", quality=90)
+Image.new("RGB", (9450, 9468), (10, 20, 30)).save(out / "under-limit.png")
+Image.new("RGB", (9450, 9470), (10, 20, 30)).save(out / "over-warning.png")
+Image.new("RGB", (13380, 13380), (1, 2, 3)).save(out / "over-bomb.png")
+print(out)
+"""
+    env = python_env()
+    subprocess.run([python_bin(), "-c", script], cwd=BACKEND, env=env, check=True, stdout=subprocess.DEVNULL)
+    source = Path("/tmp/zppz-compare-thumb-src")
+    fixtures = {}
+    for path in sorted(source.iterdir()):
+        dest = directory / path.name
+        dest.write_bytes(path.read_bytes())
+        fixtures[path.name] = dest
+    return fixtures
+
+
+def run_thumbnails(work: Path) -> dict:
+    fixtures = write_thumbnail_fixtures(work / "thumbnails")
+    left = python_thumbnails(fixtures)
+    right = bun_thumbnails(fixtures)
+    diffs = []
+    rows = []
+    for py, bun in zip(left, right, strict=True):
+        row = {"name": py["name"], "python": py, "bun": bun}
+        rows.append(row)
+        if py["ok"] != bun["ok"]:
+            diffs.append({"name": f"thumbnail {py['name']}", "python": py, "bun": bun})
+            continue
+        if not py["ok"]:
+            continue
+        if py["size"] != bun["size"]:
+            diffs.append({"name": f"thumbnail size {py['name']}", "python": py["size"], "bun": bun["size"]})
+            continue
+        delta = max(abs(a - b) for a, b in zip(py["pixel"], bun["pixel"], strict=True))
+        # WebP round-trip can move a channel by a couple of values. CMYK used to differ by about 18.
+        if delta > 4:
+            diffs.append({"name": f"thumbnail color {py['name']}", "python": py["pixel"], "bun": bun["pixel"], "delta": delta})
+    return {"rows": rows, "diffs": diffs}
+
+
 def run_media(work: Path) -> dict:
     media_dir = work / "media"
     if media_dir.exists():
@@ -682,15 +818,18 @@ def run_media(work: Path) -> dict:
 def summarize(report: dict) -> dict:
     http_diffs = report.get("http", {}).get("comparison", {}).get("diffs", [])
     media_diffs = report.get("media", {}).get("diffs", [])
+    thumbnail_diffs = report.get("thumbnails", {}).get("diffs", [])
     return {
         "mode": report.get("http", {}).get("mode"),
         "http_checks": len(report.get("http", {}).get("comparison", {}).get("checks", [])),
         "http_diffs": len(http_diffs),
         "db_equal": report.get("http", {}).get("db_equal"),
         "media_diffs": len(media_diffs),
+        "thumbnail_diffs": len(thumbnail_diffs),
         "audio": report.get("media", {}).get("audio"),
         "maidata": report.get("media", {}).get("maidata"),
-        "diffs": http_diffs + media_diffs,
+        "thumbnails": report.get("thumbnails", {}).get("rows"),
+        "diffs": http_diffs + media_diffs + thumbnail_diffs,
     }
 
 
@@ -700,6 +839,7 @@ def main() -> None:
     parser.add_argument("--self-check", action="store_true", help="Compare two Python instances; expect zero differences")
     parser.add_argument("--http-only", action="store_true")
     parser.add_argument("--media-only", action="store_true")
+    parser.add_argument("--thumbnails-only", action="store_true")
     parser.add_argument("--left-port", type=int, default=18101)
     parser.add_argument("--right-port", type=int, default=18102)
     parser.add_argument("--report", default="")
@@ -708,16 +848,18 @@ def main() -> None:
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
     report: dict = {}
-    if not args.media_only:
+    if not args.media_only and not args.thumbnails_only:
         report["http"] = run_http(work / ("self-check" if args.self_check else "http"), self_check=args.self_check, left_port=args.left_port, right_port=args.right_port)
-    if not args.http_only and not args.self_check:
+    if not args.http_only and not args.self_check and not args.thumbnails_only:
         report["media"] = run_media(work)
+    if not args.http_only and not args.self_check and not args.media_only:
+        report["thumbnails"] = run_thumbnails(work)
     summary = summarize(report)
     text = json.dumps({"summary": summary, "report": report}, ensure_ascii=False, indent=2, default=str)
     if args.report:
         Path(args.report).write_text(text)
     print(json.dumps(summary, ensure_ascii=False, indent=2, default=str))
-    if summary["http_diffs"] or summary["media_diffs"] or (summary["db_equal"] and not all(summary["db_equal"].values())):
+    if summary["http_diffs"] or summary["media_diffs"] or summary["thumbnail_diffs"] or (summary["db_equal"] and not all(summary["db_equal"].values())):
         raise SystemExit(1)
 
 

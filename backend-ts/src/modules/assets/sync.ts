@@ -1,7 +1,9 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import jpeg from "jpeg-js";
 import sharp, { type Sharp } from "sharp";
 import { getSettings, repoRoot } from "../../core/config.ts";
+import { MAX_IMAGE_PIXELS } from "../guessGame/importer.ts";
 
 const RASTER_SUFFIXES = new Set([".png", ".jpg", ".jpeg"]);
 const BRAND_THUMB_MAX_PX = 128;
@@ -74,7 +76,29 @@ export async function syncBundledAssets(): Promise<void> {
 }
 
 const COVER_PREFIX = "/api/v1/assets/guess-covers/";
-const MAX_THUMBNAIL_INPUT_PIXELS = 89_478_485;
+/** Pillow raises DecompressionBombError only above twice MAX_IMAGE_PIXELS. */
+const MAX_THUMBNAIL_INPUT_PIXELS = MAX_IMAGE_PIXELS * 2;
+
+async function openCoverForThumbnail(coverFile: string): Promise<Sharp> {
+  const raw = readFileSync(coverFile);
+  const image = sharp(raw, { limitInputPixels: MAX_THUMBNAIL_INPUT_PIXELS });
+  const meta = await image.metadata();
+  const pixels = (meta.width ?? 0) * (meta.height ?? 0);
+  if (pixels > MAX_THUMBNAIL_INPUT_PIXELS) {
+    throw new Error(`Input image exceeds pixel limit`);
+  }
+  // libvips converts CMYK JPEG differently from Pillow. jpeg-js matches Pillow's RGB.
+  if (meta.format === "jpeg" && meta.space === "cmyk") {
+    const decoded = jpeg.decode(raw, {
+      useTArray: true,
+      formatAsRGBA: false,
+      maxResolutionInMP: Math.ceil(MAX_THUMBNAIL_INPUT_PIXELS / 1_000_000) + 1,
+      maxMemoryUsageInMB: 1024,
+    });
+    return sharp(decoded.data, { raw: { width: decoded.width, height: decoded.height, channels: 3 } });
+  }
+  return image;
+}
 
 export function coverThumbnailPath(coverFile: string): string {
   return join(dirname(coverFile), `${basename(coverFile, extname(coverFile))}.thumb.webp`);
@@ -86,7 +110,8 @@ export async function ensureCoverThumbnail(coverFile: string): Promise<string | 
   if (existsSync(thumb) && statSync(thumb).mtimeMs >= statSync(coverFile).mtimeMs) return thumb;
   const temporary = join(dirname(coverFile), `.${crypto.randomUUID()}.tmp`);
   try {
-    await sharp(coverFile, { limitInputPixels: MAX_THUMBNAIL_INPUT_PIXELS })
+    const image = await openCoverForThumbnail(coverFile);
+    await image
       .toColourspace("srgb")
       .removeAlpha()
       .resize(640, 640, { fit: "inside", withoutEnlargement: true, kernel: "lanczos3" })
@@ -94,7 +119,8 @@ export async function ensureCoverThumbnail(coverFile: string): Promise<string | 
       .toFile(temporary);
     renameSync(temporary, thumb);
     return thumb;
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("pixel limit")) throw error;
     return null;
   } finally {
     rmSync(temporary, { force: true });
