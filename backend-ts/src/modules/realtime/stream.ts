@@ -1,7 +1,8 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Database } from "bun:sqlite";
 import { hasAdminAccess } from "../../core/roles.ts";
-import { extractToken, lookupSession, optionalUser } from "../../core/session.ts";
-import { isExpired, utcIso } from "../../core/time.ts";
+import { extractToken, optionalUser } from "../../core/session.ts";
+import { utcIso } from "../../core/time.ts";
 import { getDb } from "../../db/client.ts";
 
 const TOPIC_RESOURCES: Record<string, string[]> = {
@@ -87,6 +88,17 @@ function formatSse(event: Record<string, unknown>): string {
   return `id: ${event.id}\nevent: ${event.topic}\ndata: ${JSON.stringify(body)}\n\n`;
 }
 
+const openStreams = new Set<AbortController>();
+
+export function openStreamCount(): number {
+  return openStreams.size;
+}
+
+/** End every stream so a stopping server is not held open by them. Browsers reconnect by themselves. */
+export function closeEventStreams(): void {
+  for (const stream of openStreams) stream.abort();
+}
+
 export function eventStreamResponse(request: Request, after: number | null): Response {
   const snapshot = snapshotViewer(request);
   if (snapshot.presented && snapshot.userId == null) {
@@ -96,39 +108,52 @@ export function eventStreamResponse(request: Request, after: number | null): Res
   let userId = snapshot.userId;
   let isAdmin = snapshot.isAdmin;
   const encoder = new TextEncoder();
-  const stream = new ReadableStream({
-    async start(controller) {
-      controller.enqueue(encoder.encode("retry: 5000\n\n"));
-      let polls = 0;
-      const limit = sseMaxPolls();
-      while (limit == null || polls < limit) {
-        if (snapshot.presented && polls > 0 && polls % keepaliveEvery() === 0) {
-          const token = extractToken(request);
-          const found = token ? lookupSession(getDb(), token) : null;
-          if (!found || isExpired(found.session.expires_at)) {
-            controller.close();
-            return;
-          }
-          userId = found.user.id;
-          isAdmin = hasAdminAccess(found.user);
-        }
-        const rows = getDb()
-          .query("SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?")
-          .all(cursor, FETCH_LIMIT) as Array<Record<string, unknown>>;
-        for (const row of rows) {
-          cursor = Number(row.id);
-          if (principalVisible(row, userId, isAdmin)) controller.enqueue(encoder.encode(formatSse(row)));
-        }
-        if (rows.length >= FETCH_LIMIT) continue;
-        polls += 1;
-        if (polls % keepaliveEvery() === 0) controller.enqueue(encoder.encode(": keepalive\n\n"));
-        if (limit != null && polls >= limit) {
-          controller.close();
-          return;
-        }
-        await Bun.sleep(pollSeconds() * 1000);
+  const closer = new AbortController();
+  const { signal } = closer;
+  let cancelled = false;
+  request.signal.addEventListener("abort", () => closer.abort(), { once: true });
+
+  async function pump(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
+    controller.enqueue(encoder.encode("retry: 5000\n\n"));
+    let polls = 0;
+    const limit = sseMaxPolls();
+    while (!signal.aborted) {
+      if (snapshot.presented && polls > 0 && polls % keepaliveEvery() === 0) {
+        const user = optionalUser(getDb(), request);
+        if (!user) return;
+        userId = user.id;
+        isAdmin = hasAdminAccess(user);
       }
-      controller.close();
+      const rows = getDb()
+        .query("SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?")
+        .all(cursor, FETCH_LIMIT) as Array<Record<string, unknown>>;
+      for (const row of rows) {
+        cursor = Number(row.id);
+        if (principalVisible(row, userId, isAdmin)) controller.enqueue(encoder.encode(formatSse(row)));
+      }
+      if (rows.length >= FETCH_LIMIT) continue;
+      polls += 1;
+      if (polls % keepaliveEvery() === 0) controller.enqueue(encoder.encode(": keepalive\n\n"));
+      if (limit != null && polls >= limit) return;
+      await sleep(pollSeconds() * 1000, undefined, { signal });
+    }
+  }
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      openStreams.add(closer);
+      try {
+        await pump(controller);
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      } finally {
+        openStreams.delete(closer);
+      }
+      if (!cancelled) controller.close();
+    },
+    cancel() {
+      cancelled = true;
+      closer.abort();
     },
   });
   return new Response(stream, {

@@ -6,7 +6,7 @@ import { hasAdminAccess, hasRole } from "../core/roles.ts";
 import { optionalUser, requireUser } from "../core/session.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { getSettings } from "../core/config.ts";
-import { getDb, getRow, type Row } from "../db/client.ts";
+import { getDb, getRow, transaction, type Row } from "../db/client.ts";
 import { getPhaseStatus } from "../modules/events/phasePolicy.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { enforceSongAllowed } from "../modules/banlist/service.ts";
@@ -470,15 +470,17 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
       const chart = db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(Number(params.chart_id), currentEventId(db)) as Record<string, unknown> | null;
       if (!chart) throw new ApiError(404, "谱面不存在");
-      db.query("UPDATE guess_charts SET title=?, author=?, designer=?, level=?, updated_at=? WHERE id=?").run(
-        String(body.title ?? chart.title),
-        String(body.author ?? chart.author),
-        String(body.designer ?? chart.designer),
-        String(body.level ?? chart.level),
-        utcNowSqlite(),
-        chart.id,
-      );
-      recordSources(db, "guess.state", ["GuessChart"]);
+      transaction(db, () => {
+        db.query("UPDATE guess_charts SET title=?, author=?, designer=?, level=?, updated_at=? WHERE id=?").run(
+          String(body.title ?? chart.title),
+          String(body.author ?? chart.author),
+          String(body.designer ?? chart.designer),
+          String(body.level ?? chart.level),
+          utcNowSqlite(),
+          chart.id,
+        );
+        recordSources(db, "guess.state", ["GuessChart"]);
+      });
       return serializeChart(db, db.query("SELECT * FROM guess_charts WHERE id = ?").get(chart.id as number) as Record<string, unknown>, null, true);
     },
     { params: chartIdParam, body: t.Object({ title: t.Optional(t.String()), author: t.Optional(t.String()), designer: t.Optional(t.String()), level: t.Optional(t.String()) }) },
@@ -560,9 +562,11 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const songs = ids.map((id) => db.query("SELECT * FROM songs WHERE id = ? AND event_id = ?").get(id, currentEventId(db)) as Record<string, unknown> | null);
       const missing = ids.filter((id, index) => !songs[index]);
       if (missing.length) throw new ApiError(404, `曲目不存在：${missing.join(", ")}`);
-      const linked = ids.filter((id) => db.query("SELECT id FROM submissions WHERE source_song_id = ?").get(id));
-      if (linked.length) throw new ApiError(409, "以下曲目已有投稿，整批未删除");
-      for (const id of ids) db.query("DELETE FROM songs WHERE id = ?").run(id);
+      transaction(db, () => {
+        const linked = ids.filter((id) => db.query("SELECT id FROM submissions WHERE source_song_id = ?").get(id));
+        if (linked.length) throw new ApiError(409, "以下曲目已有投稿，整批未删除");
+        for (const id of ids) db.query("DELETE FROM songs WHERE id = ?").run(id);
+      });
       return { deleted: ids.length, message: `已删除 ${ids.length} 首曲目` };
     },
     { body: t.Object({ ids: t.Array(t.Numeric(), { minItems: 1, maxItems: 500 }) }) },
@@ -589,8 +593,10 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
       const song = db.query("SELECT * FROM songs WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
       if (!song) throw new ApiError(404, "曲目不存在");
-      if (db.query("SELECT id FROM submissions WHERE source_song_id = ?").get(song.id)) throw new ApiError(409, "该曲目已有投稿，不能删除");
-      db.query("DELETE FROM songs WHERE id = ?").run(song.id);
+      transaction(db, () => {
+        if (db.query("SELECT id FROM submissions WHERE source_song_id = ?").get(song.id)) throw new ApiError(409, "该曲目已有投稿，不能删除");
+        db.query("DELETE FROM songs WHERE id = ?").run(song.id);
+      });
       return { message: "曲目已删除" };
     },
     { params: idParam },
@@ -642,17 +648,19 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       );
       const missing = [...seenIds].filter((id) => !songs.has(id)).sort((a, b) => a - b);
       if (missing.length) throw new ApiError(400, `当前曲池不存在以下曲目ID：${missing.slice(0, 10).join("、")}`);
-      for (const row of parsedRows) {
-        const song = songs.get(row.songId)!;
-        db.query("UPDATE songs SET song_name=?, artist=?, remark=?, song_type=?, updated_at=? WHERE id=?").run(
-          row.name,
-          row.artist,
-          remarkHeader ? row.remark : song.remark,
-          row.songType ?? song.song_type,
-          utcNowSqlite(),
-          row.songId,
-        );
-      }
+      transaction(db, () => {
+        for (const row of parsedRows) {
+          const song = songs.get(row.songId)!;
+          db.query("UPDATE songs SET song_name=?, artist=?, remark=?, song_type=?, updated_at=? WHERE id=?").run(
+            row.name,
+            row.artist,
+            remarkHeader ? row.remark : song.remark,
+            row.songType ?? song.song_type,
+            utcNowSqlite(),
+            row.songId,
+          );
+        }
+      });
       return { updated: parsedRows.length, message: `已更新 ${parsedRows.length} 首曲目` };
     },
     { body: t.Object({ file: t.File() }) },

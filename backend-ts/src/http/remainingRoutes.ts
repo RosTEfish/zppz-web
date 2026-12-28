@@ -10,7 +10,7 @@ import { resetAllData } from "../modules/admin/reset.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { phaseSchedule } from "./helpers.ts";
 import { getSettings } from "../core/config.ts";
-import { getDb, getRow, type Row } from "../db/client.ts";
+import { allRows, getDb, getRow, transaction, type Row } from "../db/client.ts";
 import { can, getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { checkSong, createBanImport, enforceQueryRateLimit, enforceSongAllowed, normalizeText, publishBanImport, searchBanEntries, serializeImport, serializePreview } from "../modules/banlist/service.ts";
@@ -20,6 +20,7 @@ import { eventStreamResponse } from "../modules/realtime/stream.ts";
 import { cancelProcessingJob, listVisibleJobs, serializeProcessingJob } from "../modules/submissions/processing.ts";
 import { deleteSubmissions, eligibleSong, normalizeTrack, requireParticipant, requireSubmissionPhase } from "../modules/submissions/support.ts";
 import { cancelIntent, completeLegacyUpload, confirmIntent, createParticipantIntent, formFlag, intentStatus, writeLocalIntentContent } from "../modules/submissions/uploads.ts";
+import { drainStorageDeletions, enqueueStorageDeletion } from "../modules/storage/chartStorage.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import { fileDownloadDisposition, MAX_BATCH_FILES, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
@@ -187,8 +188,10 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       if (!can(getPhaseStatus(db), "song_pool_edit")) throw new ApiError(409, "当前阶段不能删除曲池曲目");
       const song = db.query("SELECT * FROM songs WHERE id = ? AND submitted_by_id = ?").get(Number(params.id), user.id) as Record<string, unknown> | null;
       if (!song) throw new ApiError(404, "曲目不存在");
-      if (db.query("SELECT id FROM submissions WHERE source_song_id = ? LIMIT 1").get(song.id as number)) throw new ApiError(409, "该曲目已有投稿，不能删除");
-      db.query("DELETE FROM songs WHERE id = ?").run(song.id);
+      transaction(db, () => {
+        if (db.query("SELECT id FROM submissions WHERE source_song_id = ? LIMIT 1").get(song.id as number)) throw new ApiError(409, "该曲目已有投稿，不能删除");
+        db.query("DELETE FROM songs WHERE id = ?").run(song.id);
+      });
       return { message: "曲目已删除" };
     },
     { params: idParam },
@@ -412,9 +415,12 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const db = getDb();
       const user = requireUser(db, request);
       const chart = visibleChart(db, params.chart_id);
-      const now = utcNowSqlite();
-      const row = getRow(db, "INSERT INTO guess_comments (chart_id, user_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING *", chart.id, user.id, body.content, now, now)!;
-      recordSources(db, "guess.state", ["GuessComment"]);
+      const row = transaction(db, () => {
+        const now = utcNowSqlite();
+        const inserted = getRow(db, "INSERT INTO guess_comments (chart_id, user_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING *", chart.id, user.id, body.content, now, now)!;
+        recordSources(db, "guess.state", ["GuessComment"]);
+        return inserted;
+      });
       return { id: row.id, content: row.content, user: publicUserPayload(user), created_at: formatNaiveJson(String(row.created_at)) };
     },
     { params: chartIdParam, body: t.Object({ content: t.String({ minLength: 1, maxLength: 500 }) }) },
@@ -898,22 +904,24 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         if (requestedRoles.has("admin") !== targetIsAdmin) throw new ApiError(403, "only the owner can change administrator roles");
         if ((targetIsAdmin || targetIsOwner) && nextActive !== Boolean(user.is_active)) throw new ApiError(403, "only the owner can change privileged account status");
       }
-      const removesActiveAdmin = Boolean(user.is_active) && targetIsAdmin && (!requestedRoles.has("admin") || !nextActive);
-      if (removesActiveAdmin) {
-        const another = db
-          .query(
-            "SELECT users.id FROM users JOIN user_roles ON user_roles.user_id = users.id JOIN roles ON roles.id = user_roles.role_id WHERE roles.name IN ('admin','owner') AND users.is_active = 1 AND users.id != ? LIMIT 1",
-          )
-          .get(user.id);
-        if (!another) throw new ApiError(409, "至少需要保留一名启用中的管理员");
-      }
-      const roles = ensureRoles(db);
-      const requested = new Set([...requestedRoles].filter((name) => roles[name] && name !== "owner" && !USER_IDENTITIES.has(name)));
-      if (targetIsOwner) requested.add("owner");
-      const identity = String(body.identity ?? user.identity);
-      if (roles[identity]) requested.add(identity);
-      db.query("UPDATE users SET display_name=?, identity=?, is_active=?, updated_at=? WHERE id=?").run(String(body.display_name ?? user.display_name), identity, nextActive ? 1 : 0, utcNowSqlite(), user.id);
-      setUserRoles(db, user.id, [...requested].map((name) => roles[name]!.id));
+      transaction(db, () => {
+        const removesActiveAdmin = Boolean(user.is_active) && targetIsAdmin && (!requestedRoles.has("admin") || !nextActive);
+        if (removesActiveAdmin) {
+          const another = db
+            .query(
+              "SELECT users.id FROM users JOIN user_roles ON user_roles.user_id = users.id JOIN roles ON roles.id = user_roles.role_id WHERE roles.name IN ('admin','owner') AND users.is_active = 1 AND users.id != ? LIMIT 1",
+            )
+            .get(user.id);
+          if (!another) throw new ApiError(409, "至少需要保留一名启用中的管理员");
+        }
+        const roles = ensureRoles(db);
+        const requested = new Set([...requestedRoles].filter((name) => roles[name] && name !== "owner" && !USER_IDENTITIES.has(name)));
+        if (targetIsOwner) requested.add("owner");
+        const identity = String(body.identity ?? user.identity);
+        if (roles[identity]) requested.add(identity);
+        db.query("UPDATE users SET display_name=?, identity=?, is_active=?, updated_at=? WHERE id=?").run(String(body.display_name ?? user.display_name), identity, nextActive ? 1 : 0, utcNowSqlite(), user.id);
+        setUserRoles(db, user.id, [...requested].map((name) => roles[name]!.id));
+      });
       return userPayload(loadUserWithRoles(db, user.id)!);
     },
     {
@@ -936,15 +944,18 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       if (!user) throw new ApiError(404, "用户不存在");
       if (isOwner(user)) throw new ApiError(403, "owner 账号密码不能通过管理接口重置");
       if ((hasRole(user, "admin") || isOwner(user)) && !isOwner(actor)) throw new ApiError(403, "only the owner can reset administrator passwords");
-      db.query("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").run(await hashPassword(body.new_password), utcNowSqlite(), user.id);
-      db.query("DELETE FROM user_sessions WHERE user_id = ?").run(user.id);
+      const passwordHash = await hashPassword(body.new_password);
+      transaction(db, () => {
+        db.query("UPDATE users SET password_hash=?, updated_at=? WHERE id=?").run(passwordHash, utcNowSqlite(), user.id);
+        db.query("DELETE FROM user_sessions WHERE user_id = ?").run(user.id);
+      });
       return { message: "密码已重置，该账号的登录会话已全部注销" };
     },
     { body: t.Object({ user_id: t.Integer(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) },
   )
   .post(
     "/api/v1/admin/events/rotate",
-    ({ request, body }) => {
+    async ({ request, body }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
       if (body.confirmation !== "归档并开启新届") throw new ApiError(400, "请输入准确的确认词：归档并开启新届");
@@ -953,21 +964,28 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       if (!name) throw new ApiError(400, "请输入新届名称");
       if (!/^[a-z0-9-]+$/.test(slug)) throw new ApiError(400, "slug 只能包含小写字母、数字与连字符");
       if (db.query("SELECT id FROM events WHERE slug = ?").get(slug)) throw new ApiError(409, "该 slug 已被使用");
-      const archivedId = currentEventId(db);
-      db.query("UPDATE submissions SET public_storage_path=NULL, public_package_status='purged', public_package_message='届已归档，公开包已删除' WHERE event_id = ?").run(archivedId);
-      db.query("UPDATE events SET is_current = 0, updated_at = ? WHERE id = ?").run(utcNowSqlite(), archivedId);
-      const now = utcNowSqlite();
-      db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES (?, ?, 1, ?, ?)").run(name, slug, now, now);
-      const current = db.query("SELECT id FROM events WHERE slug = ?").get(slug) as { id: number };
-      db.query(
-        `INSERT INTO event_settings (event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant, true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit, announcement_text, guess_chart_metadata_version, phase_mode, created_at, updated_at) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', ?, ?)`,
-      ).run(current.id, now, now);
-      recordSources(db, "contest.updated", ["Event", "EventSetting"]);
+      const { archivedId, currentId, purged } = transaction(db, () => {
+        const archivedId = currentEventId(db);
+        const now = utcNowSqlite();
+        const packages = allRows(db, "SELECT id, public_storage_path FROM submissions WHERE event_id = ? AND public_storage_path IS NOT NULL", archivedId);
+        for (const row of packages) enqueueStorageDeletion(db, String(row.public_storage_path));
+        db.query(
+          "UPDATE submissions SET public_storage_path=NULL, public_file_size=NULL, public_package_status='purged', public_package_message='届已归档，公开包已删除' WHERE event_id = ? AND public_storage_path IS NOT NULL",
+        ).run(archivedId);
+        db.query("UPDATE events SET is_current = 0, updated_at = ? WHERE id = ?").run(now, archivedId);
+        const currentId = Number(getRow(db, "INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES (?, ?, 1, ?, ?) RETURNING id", name, slug, now, now)!.id);
+        db.query(
+          `INSERT INTO event_settings (event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant, true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit, announcement_text, guess_chart_metadata_version, phase_mode, created_at, updated_at) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', ?, ?)`,
+        ).run(currentId, now, now);
+        recordSources(db, "contest.updated", ["Event", "EventSetting"]);
+        return { archivedId, currentId, purged: packages.length };
+      });
+      await drainStorageDeletions(db);
       return {
         message: `已归档并开启「${name}」`,
         archived_event: eventRead(db, archivedId),
-        current_event: eventRead(db, current.id),
-        purged_public_packages: 0,
+        current_event: eventRead(db, currentId),
+        purged_public_packages: purged,
       };
     },
     { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 100 }), name: t.String({ minLength: 1, maxLength: 200 }), slug: t.String({ minLength: 1, maxLength: 120 }) }) },
@@ -979,22 +997,24 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       requireRoles(requireUser(db, request), ["admin"]);
       const eventId = currentEventId(db);
       const phases = Array.isArray(body.phases) ? body.phases : [];
-      const previousPhases = (db.query("SELECT COUNT(*) AS n FROM event_phases WHERE event_id = ?").get(eventId) as { n: number }).n;
-      db.query("DELETE FROM event_phases WHERE event_id = ?").run(eventId);
-      const now = utcNowSqlite();
-      for (const phase of phases) {
-        if (!PHASES.includes(String(phase.phase) as (typeof PHASES)[number])) continue;
-        db.query("INSERT INTO event_phases (event_id, phase, starts_at, ends_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(
-          eventId,
-          phase.phase,
-          String(phase.starts_at).replace("T", " ").replace("Z", ""),
-          String(phase.ends_at).replace("T", " ").replace("Z", ""),
-          now,
-          now,
-        );
-      }
-      db.query("UPDATE event_settings SET phase_mode=?, manual_phase=?, updated_at=? WHERE event_id=?").run(String(body.phase_mode ?? "auto"), body.phase_mode === "manual" ? body.manual_phase : null, now, eventId);
-      recordSources(db, "contest.updated", previousPhases || phases.length ? ["EventPhase", "EventSetting"] : ["EventSetting"]);
+      transaction(db, () => {
+        const previousPhases = (db.query("SELECT COUNT(*) AS n FROM event_phases WHERE event_id = ?").get(eventId) as { n: number }).n;
+        db.query("DELETE FROM event_phases WHERE event_id = ?").run(eventId);
+        const now = utcNowSqlite();
+        for (const phase of phases) {
+          if (!PHASES.includes(String(phase.phase) as (typeof PHASES)[number])) continue;
+          db.query("INSERT INTO event_phases (event_id, phase, starts_at, ends_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+            eventId,
+            phase.phase,
+            String(phase.starts_at).replace("T", " ").replace("Z", ""),
+            String(phase.ends_at).replace("T", " ").replace("Z", ""),
+            now,
+            now,
+          );
+        }
+        db.query("UPDATE event_settings SET phase_mode=?, manual_phase=?, updated_at=? WHERE event_id=?").run(String(body.phase_mode ?? "auto"), body.phase_mode === "manual" ? body.manual_phase : null, now, eventId);
+        recordSources(db, "contest.updated", previousPhases || phases.length ? ["EventPhase", "EventSetting"] : ["EventSetting"]);
+      });
       return phaseSchedule(db);
     },
     {
@@ -1057,29 +1077,31 @@ function voteChart(request: Request, body: { chart_id: number; vote_type: string
   if (!["love", "funny"].includes(voteType)) throw new ApiError(400, "投票类型只能是 love 或 funny");
   const chart = visibleChart(db, chartId);
   if (chart.source_submission_type === "exhibition") throw new ApiError(403, "场外谱面不支持质量投票");
-  if (method === "POST") {
-    const existing = db.query("SELECT id FROM guess_votes WHERE chart_id = ? AND user_id = ? AND vote_type = ?").get(chartId, user.id, voteType);
-    if (!existing) {
-      if (voteType === "love") {
-        const bucket = loveBucket(String(chart.level), chart.love_vote_bucket_override);
-        if (!loveVoteQuota(db, user.id)[bucket].remaining) throw new ApiError(400, `你的 ${bucket === "below_14" ? "<14 真爱票" : "≥14 真爱票"}额度已用完`);
-      } else {
-        const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(currentEventId(db)) as Record<string, number>;
-        const used = (
-          db
-            .query(
-              "SELECT COUNT(*) AS n FROM guess_votes JOIN guess_charts ON guess_charts.id = guess_votes.chart_id WHERE guess_charts.event_id = ? AND guess_votes.user_id = ? AND guess_votes.vote_type = 'funny' AND guess_charts.source_submission_type != 'exhibition'",
-            )
-            .get(currentEventId(db), user.id) as { n: number }
-        ).n;
-        if (used >= Number(settings.funny_vote_limit)) throw new ApiError(400, "你的 欢乐票额度已用完");
+  transaction(db, () => {
+    if (method === "POST") {
+      const existing = db.query("SELECT id FROM guess_votes WHERE chart_id = ? AND user_id = ? AND vote_type = ?").get(chartId, user.id, voteType);
+      if (!existing) {
+        if (voteType === "love") {
+          const bucket = loveBucket(String(chart.level), chart.love_vote_bucket_override);
+          if (!loveVoteQuota(db, user.id)[bucket].remaining) throw new ApiError(400, `你的 ${bucket === "below_14" ? "<14 真爱票" : "≥14 真爱票"}额度已用完`);
+        } else {
+          const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(currentEventId(db)) as Record<string, number>;
+          const used = (
+            db
+              .query(
+                "SELECT COUNT(*) AS n FROM guess_votes JOIN guess_charts ON guess_charts.id = guess_votes.chart_id WHERE guess_charts.event_id = ? AND guess_votes.user_id = ? AND guess_votes.vote_type = 'funny' AND guess_charts.source_submission_type != 'exhibition'",
+              )
+              .get(currentEventId(db), user.id) as { n: number }
+          ).n;
+          if (used >= Number(settings.funny_vote_limit)) throw new ApiError(400, "你的 欢乐票额度已用完");
+        }
+        db.query("INSERT INTO guess_votes (chart_id, user_id, vote_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(chartId, user.id, voteType, utcNowSqlite(), utcNowSqlite());
       }
-      db.query("INSERT INTO guess_votes (chart_id, user_id, vote_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(chartId, user.id, voteType, utcNowSqlite(), utcNowSqlite());
+    } else {
+      db.query("DELETE FROM guess_votes WHERE chart_id = ? AND user_id = ? AND vote_type = ?").run(chartId, user.id, voteType);
     }
-  } else {
-    db.query("DELETE FROM guess_votes WHERE chart_id = ? AND user_id = ? AND vote_type = ?").run(chartId, user.id, voteType);
-  }
-  recordSources(db, "guess.state", ["GuessVote"]);
+    recordSources(db, "guess.state", ["GuessVote"]);
+  });
   const myVotes = (db.query("SELECT vote_type FROM guess_votes WHERE chart_id = ? AND user_id = ?").all(chartId, user.id) as Array<{ vote_type: string }>).map((row) => row.vote_type);
   return { message: method === "POST" ? "已投票" : "已取消投票", my_votes: myVotes.sort(), vote_counts: { love: 0, funny: 0 }, love_vote_quota: loveVoteQuota(db, user.id) };
 }

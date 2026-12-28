@@ -4,8 +4,9 @@ import type { Database } from "bun:sqlite";
 import { getSettings } from "../../core/config.ts";
 import { ADMIN_ROLE, OWNER_ROLE } from "../../core/roles.ts";
 import { utcNowSqlite } from "../../core/time.ts";
-import { tableExists } from "../../db/client.ts";
-import { enqueueChartStorageDeletion, enqueueStorageDeletion } from "../storage/chartStorage.ts";
+import { tableExists, transaction } from "../../db/client.ts";
+import { recordSources } from "../realtime/outbox.ts";
+import { enqueueStorageDeletion, extractedObjectKeys } from "../storage/chartStorage.ts";
 import { drainStorageDeletions } from "../submissions/processing.ts";
 
 export const RESET_CONFIRMATION = "清除全部数据";
@@ -43,8 +44,8 @@ class FileQuarantine {
     mkdirSync(this.root, { recursive: false });
     try {
       for (const [source, relative] of [
-        [resolve(settings.uploadsDir, "events"), resolve("uploads", "events")],
-        [resolve(settings.assetsDir, "guess-covers"), resolve("assets", "guess-covers")],
+        [resolve(settings.uploadsDir, "events"), "uploads/events"],
+        [resolve(settings.assetsDir, "guess-covers"), "assets/guess-covers"],
       ] as const) {
         if (existsSync(source)) {
           const destination = resolve(this.root, relative);
@@ -225,40 +226,55 @@ function resetDatabase(db: Database, currentEventId: number): Record<string, num
   return deleted;
 }
 
+const CHART_PATHS = "SELECT storage_path FROM submissions UNION SELECT storage_path FROM admin_guess_archives";
+
+function chartPaths(db: Database): string[] {
+  return (db.query(CHART_PATHS).all() as Array<{ storage_path: string | null }>).flatMap((row) => row.storage_path || []);
+}
+
+/** Object listing is async, so it runs before the reset transaction. */
+async function listChartObjects(db: Database): Promise<Map<string, string[]>> {
+  const objects = new Map<string, string[]>();
+  for (const path of chartPaths(db)) objects.set(path, await extractedObjectKeys(path));
+  return objects;
+}
+
+/** Queued in the reset transaction, so a failed reset never deletes files that are still in use. */
+function enqueueStoredObjects(db: Database, chartObjects: Map<string, string[]>): void {
+  for (const path of chartPaths(db)) for (const key of chartObjects.get(path) ?? [path]) enqueueStorageDeletion(db, key);
+  const columns: Array<[string, string]> = [
+    ["submissions", "public_storage_path"],
+    ["preview_bundles", "maidata_key"],
+    ["preview_bundles", "track_key"],
+    ["preview_bundles", "background_key"],
+    ["preview_bundles", "video_key"],
+    ["submission_upload_intents", "object_key"],
+    ["webhook_event_assets", "object_key"],
+  ];
+  for (const [table, column] of columns) {
+    if (!tableExists(db, table)) continue;
+    const rows = db.query(`SELECT ${column} AS object_key FROM ${table} WHERE ${column} IS NOT NULL`).all() as Array<{ object_key: string }>;
+    for (const row of rows) enqueueStorageDeletion(db, row.object_key);
+  }
+}
+
 export async function resetAllData(db: Database): Promise<Record<string, unknown>> {
   return withResetLock(async () => {
     const current = db.query("SELECT id, name, slug FROM events WHERE is_current = 1").get() as
       | { id: number; name: string; slug: string }
       | null;
     if (!current) throw new Error("当前赛事不存在");
+    const chartObjects = await listChartObjects(db);
     const quarantine = new FileQuarantine();
     quarantine.stage();
     let deleted: Record<string, number>;
     try {
-      const submissions = db.query("SELECT storage_path, public_storage_path FROM submissions").all() as Array<{
-        storage_path: string | null;
-        public_storage_path: string | null;
-      }>;
-      for (const row of submissions) await enqueueChartStorageDeletion(db, row.storage_path, row.public_storage_path);
-      if (tableExists(db, "preview_bundles")) {
-        const previews = db.query("SELECT maidata_key, track_key, background_key, video_key FROM preview_bundles").all() as Array<
-          Record<string, string | null>
-        >;
-        for (const row of previews) {
-          for (const key of [row.maidata_key, row.track_key, row.background_key, row.video_key]) enqueueStorageDeletion(db, key);
-        }
-      }
-      const archives = db.query("SELECT storage_path FROM admin_guess_archives").all() as Array<{ storage_path: string | null }>;
-      for (const row of archives) await enqueueChartStorageDeletion(db, row.storage_path);
-      if (tableExists(db, "submission_upload_intents")) {
-        const intents = db.query("SELECT object_key FROM submission_upload_intents").all() as Array<{ object_key: string | null }>;
-        for (const row of intents) enqueueStorageDeletion(db, row.object_key);
-      }
-      if (tableExists(db, "webhook_event_assets")) {
-        const assets = db.query("SELECT object_key FROM webhook_event_assets").all() as Array<{ object_key: string | null }>;
-        for (const row of assets) enqueueStorageDeletion(db, row.object_key);
-      }
-      deleted = db.transaction(() => resetDatabase(db, current.id))();
+      deleted = transaction(db, () => {
+        enqueueStoredObjects(db, chartObjects);
+        const counts = resetDatabase(db, current.id);
+        recordSources(db, "contest.updated", ["EventSetting"]);
+        return counts;
+      });
     } catch (error) {
       quarantine.restore();
       throw error;

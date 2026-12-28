@@ -29,7 +29,7 @@ import {
   type UserRow,
 } from "../core/roles.ts";
 import { checkSchemaCurrent } from "../db/migrate.ts";
-import { getDb } from "../db/client.ts";
+import { getDb, transaction } from "../db/client.ts";
 import {
   clearLoginFailures,
   clearPasswordChangeFailures,
@@ -46,7 +46,7 @@ import { remainingRoutes } from "./remainingRoutes.ts";
 import { moreRoutes } from "./moreRoutes.ts";
 import { fastapiValidationDetail } from "./validation.ts";
 import { buildOpenApiDocument } from "../openapi/document.ts";
-import { phaseSchedule, serializeSong } from "./helpers.ts";
+import { currentEventId, eventRead, phaseSchedule, serializeSong } from "./helpers.ts";
 import { gzipSync } from "node:zlib";
 import { fileStatHeaders, rangedFileResponse } from "../modules/storage/downloads.ts";
 
@@ -75,41 +75,6 @@ function requireRoles(user: UserRow, roles: string[]): void {
   if (isOwner(user) && roles.some((role) => role === "admin" || role === "pool_editor")) return;
   if (roles.some((role) => hasRole(user, role))) return;
   throw new ApiError(403, "没有权限执行此操作");
-}
-
-function eventRead(db: ReturnType<typeof getDb>, eventId: number) {
-  const event = db.query("SELECT * FROM events WHERE id = ?").get(eventId) as Record<string, unknown>;
-  const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(eventId) as Record<string, unknown>;
-  return {
-    id: event.id,
-    name: event.name,
-    slug: event.slug,
-    is_current: Boolean(event.is_current),
-    settings: {
-      participant_song_limit: settings.participant_song_limit,
-      audience_song_limit: settings.audience_song_limit,
-      draw_songs_per_participant: settings.draw_songs_per_participant,
-      true_love_vote_limit_below_14: settings.true_love_vote_limit_below_14,
-      true_love_vote_limit_at_least_14: settings.true_love_vote_limit_at_least_14,
-      funny_vote_limit: settings.funny_vote_limit,
-      announcement_text: settings.announcement_text,
-      phase_mode: settings.phase_mode,
-      manual_phase: settings.manual_phase,
-    },
-  };
-}
-
-function currentEventId(db: ReturnType<typeof getDb>): number {
-  let event = db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;
-  if (!event) {
-    const now = utcNowSqlite();
-    db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES ('这谱谱这 #5', 'zppz-current', 1, ?, ?)").run(now, now);
-    event = db.query("SELECT id FROM events WHERE slug = 'zppz-current'").get() as { id: number };
-    db.query(
-      `INSERT INTO event_settings (event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant, true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit, announcement_text, guess_chart_metadata_version, phase_mode, created_at, updated_at) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', ?, ?)`,
-    ).run(event.id, now, now);
-  }
-  return event.id;
 }
 
 function listBackgrounds() {
@@ -405,16 +370,20 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const identity = typeof body.identity === "string" ? body.identity : "audience";
       if (!USER_IDENTITIES.has(identity)) throw new ApiError(400, "身份只能是 participant、audience 或 guest");
       if (loadUserByCode(db, userCode)) throw new ApiError(409, "这个参赛 ID 已被注册");
-      const roles = ensureRoles(db);
-      const finalIdentity = registrationWindowClosed(db) ? "guest" : identity;
-      const now = utcNowSqlite();
-      db.query(
-        "INSERT INTO users (user_code, qq_id, password_hash, identity, display_name, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-      ).run(userCode, qqId, await hashPassword(password), finalIdentity, userCode, now, now);
-      const user = loadUserByCode(db, userCode)!;
-      setUserRoles(db, user.id, [roles[finalIdentity]!.id]);
-      const fresh = loadUserWithRoles(db, user.id)!;
-      const session = issueSession(db, fresh);
+      const passwordHash = await hashPassword(password);
+      const { fresh, session } = transaction(db, () => {
+        if (loadUserByCode(db, userCode)) throw new ApiError(409, "这个参赛 ID 已被注册");
+        const roles = ensureRoles(db);
+        const finalIdentity = registrationWindowClosed(db) ? "guest" : identity;
+        const now = utcNowSqlite();
+        db.query(
+          "INSERT INTO users (user_code, qq_id, password_hash, identity, display_name, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
+        ).run(userCode, qqId, passwordHash, finalIdentity, userCode, now, now);
+        const user = loadUserByCode(db, userCode)!;
+        setUserRoles(db, user.id, [roles[finalIdentity]!.id]);
+        const fresh = loadUserWithRoles(db, user.id)!;
+        return { fresh, session: issueSession(db, fresh) };
+      });
       set.status = 201;
       setSessionCookie(cookie, session.token);
       return { user: userPayload(fresh) };
@@ -438,12 +407,14 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         recordLoginFailure(ip, userCode, enforceIp);
         throw new ApiError(401, "账号或密码不正确");
       }
-      if (verified.updatedHash) {
-        db.query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").run(verified.updatedHash, utcNowSqlite(), user.id);
-      }
       if (!user.is_active) throw new ApiError(403, "账号已停用");
       clearLoginFailures(ip, userCode);
-      const session = issueSession(db, user);
+      const session = transaction(db, () => {
+        if (verified.updatedHash) {
+          db.query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").run(verified.updatedHash, utcNowSqlite(), user.id);
+        }
+        return issueSession(db, user);
+      });
       setSessionCookie(cookie, session.token);
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
     }, { body: t.Object({ user_code: t.String(), password: t.String() }) })
@@ -468,15 +439,12 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       if (identity !== user.identity && getPhaseStatus(db).active_phase !== "registration") {
         throw new ApiError(409, "仅报名阶段可以修改参赛身份");
       }
-      const roles = ensureRoles(db);
-      db.query("UPDATE users SET display_name = ?, identity = ?, updated_at = ? WHERE id = ?").run(
-        displayName,
-        identity,
-        utcNowSqlite(),
-        user.id,
-      );
-      const preserved = user.roles.filter((role) => !USER_IDENTITIES.has(role.name)).map((role) => role.id);
-      setUserRoles(db, user.id, [...preserved, roles[identity]!.id]);
+      transaction(db, () => {
+        const roles = ensureRoles(db);
+        db.query("UPDATE users SET display_name = ?, identity = ?, updated_at = ? WHERE id = ?").run(displayName, identity, utcNowSqlite(), user.id);
+        const preserved = user.roles.filter((role) => !USER_IDENTITIES.has(role.name)).map((role) => role.id);
+        setUserRoles(db, user.id, [...preserved, roles[identity]!.id]);
+      });
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
     }, { body: t.Object({ display_name: t.String(), identity: t.String() }) })
     .post("/api/v1/auth/change-password", async ({ request, server, body }) => {
@@ -491,12 +459,11 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         throw new ApiError(400, "旧密码不正确");
       }
       clearPasswordChangeFailures(ip, current.user.user_code);
-      db.query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").run(
-        await hashPassword(newPassword),
-        utcNowSqlite(),
-        current.user.id,
-      );
-      db.query("DELETE FROM user_sessions WHERE user_id = ? AND id != ?").run(current.user.id, current.session.id);
+      const passwordHash = await hashPassword(newPassword);
+      transaction(db, () => {
+        db.query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").run(passwordHash, utcNowSqlite(), current.user.id);
+        db.query("DELETE FROM user_sessions WHERE user_id = ? AND id != ?").run(current.user.id, current.session.id);
+      });
       return { message: "密码已更新" };
     }, { body: t.Object({ old_password: t.String(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) })
     .get("/api/v1/bootstrap", ({ request, set }) => {
@@ -542,21 +509,23 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
       const eventId = currentEventId(db);
-      db.query("UPDATE events SET name = ?, updated_at = ? WHERE id = ?").run(body.name, utcNowSqlite(), eventId);
-      db.query(
-        `UPDATE event_settings SET participant_song_limit=?, audience_song_limit=?, draw_songs_per_participant=?, true_love_vote_limit_below_14=?, true_love_vote_limit_at_least_14=?, funny_vote_limit=?, announcement_text=?, updated_at=? WHERE event_id=?`,
-      ).run(
-        Number(body.participant_song_limit),
-        Number(body.audience_song_limit),
-        Number(body.draw_songs_per_participant),
-        Number(body.true_love_vote_limit_below_14),
-        Number(body.true_love_vote_limit_at_least_14),
-        Number(body.funny_vote_limit),
-        String(body.announcement_text ?? ""),
-        utcNowSqlite(),
-        eventId,
-      );
-      recordSources(db, "contest.updated", ["Event", "EventSetting"]);
+      transaction(db, () => {
+        db.query("UPDATE events SET name = ?, updated_at = ? WHERE id = ?").run(body.name, utcNowSqlite(), eventId);
+        db.query(
+          `UPDATE event_settings SET participant_song_limit=?, audience_song_limit=?, draw_songs_per_participant=?, true_love_vote_limit_below_14=?, true_love_vote_limit_at_least_14=?, funny_vote_limit=?, announcement_text=?, updated_at=? WHERE event_id=?`,
+        ).run(
+          Number(body.participant_song_limit),
+          Number(body.audience_song_limit),
+          Number(body.draw_songs_per_participant),
+          Number(body.true_love_vote_limit_below_14),
+          Number(body.true_love_vote_limit_at_least_14),
+          Number(body.funny_vote_limit),
+          String(body.announcement_text ?? ""),
+          utcNowSqlite(),
+          eventId,
+        );
+        recordSources(db, "contest.updated", ["Event", "EventSetting"]);
+      });
       return eventRead(db, eventId);
     }, {
       body: t.Object({

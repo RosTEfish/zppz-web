@@ -6,6 +6,7 @@ import { getSettings, repoRoot } from "../core/config.ts";
 import { hashPassword } from "../core/password.ts";
 import { ensureRoles, setUserRoles } from "../core/session.ts";
 import { utcNowSqlite } from "../core/time.ts";
+import { transaction } from "./client.ts";
 import { migrate } from "./migrate.ts";
 import { createBanImport } from "../modules/banlist/service.ts";
 import { seedPublicationBaseline } from "../modules/webhooks/service.ts";
@@ -13,38 +14,41 @@ import { syncBundledAssets } from "../modules/assets/sync.ts";
 
 export async function seedDefaults(db: Database): Promise<void> {
   const settings = getSettings();
-  const roles = ensureRoles(db);
-  const current = db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;
-  const now = utcNowSqlite();
-  if (!current) {
-    db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES (?, ?, 1, ?, ?)").run(
-      "这谱谱这 #5",
-      "zppz-current",
-      now,
-      now,
-    );
-    const event = db.query("SELECT id FROM events WHERE slug = ?").get("zppz-current") as { id: number };
-    db.query(
-      `INSERT INTO event_settings (
-        event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant,
-        true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit,
-        announcement_text, guess_chart_metadata_version, phase_mode, manual_phase, created_at, updated_at
-      ) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', NULL, ?, ?)`,
-    ).run(event.id, now, now);
-  }
-  const admin = db.query("SELECT id FROM users WHERE user_code = ?").get(settings.adminSeedCode) as { id: number } | null;
-  if (!admin) {
-    if (!settings.adminSeedPassword) {
-      console.warn("ADMIN_SEED_PASSWORD is not set; skipping default admin seeding.");
-    } else {
+  const findAdmin = () => db.query("SELECT id FROM users WHERE user_code = ?").get(settings.adminSeedCode) as { id: number } | null;
+  const passwordHash = !findAdmin() && settings.adminSeedPassword ? await hashPassword(settings.adminSeedPassword) : null;
+  transaction(db, () => {
+    const roles = ensureRoles(db);
+    const current = db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;
+    const now = utcNowSqlite();
+    if (!current) {
+      db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES (?, ?, 1, ?, ?)").run(
+        "这谱谱这 #5",
+        "zppz-current",
+        now,
+        now,
+      );
+      const event = db.query("SELECT id FROM events WHERE slug = ?").get("zppz-current") as { id: number };
       db.query(
-        "INSERT INTO users (user_code, qq_id, password_hash, identity, display_name, is_active, created_at, updated_at) VALUES (?, '0', ?, 'participant', '赛事管理员', 1, ?, ?)",
-      ).run(settings.adminSeedCode, await hashPassword(settings.adminSeedPassword), now, now);
-      const created = db.query("SELECT id FROM users WHERE user_code = ?").get(settings.adminSeedCode) as { id: number };
-      setUserRoles(db, created.id, [roles.admin!.id, roles.pool_editor!.id, roles.participant!.id]);
+        `INSERT INTO event_settings (
+          event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant,
+          true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit,
+          announcement_text, guess_chart_metadata_version, phase_mode, manual_phase, created_at, updated_at
+        ) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', NULL, ?, ?)`,
+      ).run(event.id, now, now);
     }
-  }
-  syncPermissionsFile(db, roles);
+    if (!findAdmin()) {
+      if (!passwordHash) {
+        console.warn("ADMIN_SEED_PASSWORD is not set; skipping default admin seeding.");
+      } else {
+        db.query(
+          "INSERT INTO users (user_code, qq_id, password_hash, identity, display_name, is_active, created_at, updated_at) VALUES (?, '0', ?, 'participant', '赛事管理员', 1, ?, ?)",
+        ).run(settings.adminSeedCode, passwordHash, now, now);
+        const created = db.query("SELECT id FROM users WHERE user_code = ?").get(settings.adminSeedCode) as { id: number };
+        setUserRoles(db, created.id, [roles.admin!.id, roles.pool_editor!.id, roles.participant!.id]);
+      }
+    }
+    syncPermissionsFile(db, roles);
+  });
 }
 
 function syncPermissionsFile(db: Database, roles: Record<string, { id: number; name: string }>): void {

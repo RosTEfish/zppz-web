@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { ApiError } from "../../core/errors.ts";
 import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
+import { transaction } from "../../db/client.ts";
 import { getPhaseStatus } from "../events/phasePolicy.ts";
 import { ensureGlobalDraw } from "../draw/service.ts";
 import { recordSources } from "../realtime/outbox.ts";
@@ -142,6 +143,11 @@ export function mySwapPayload(db: Database, user: UserRow) {
 }
 
 export function rollForUser(db: Database, user: UserRow, assignmentIds: number[], mode = "return_and_draw") {
+  transaction(db, () => roll(db, user, assignmentIds, mode));
+  return mySwapPayload(db, user);
+}
+
+function roll(db: Database, user: UserRow, assignmentIds: number[], mode: string): void {
   if (user.identity !== "participant") throw new ApiError(403, "只有参赛者可以换曲");
   if (!assignmentIds.length || new Set(assignmentIds).size !== assignmentIds.length) throw new ApiError(422, "请选择不重复的当前曲目");
   const eventId = currentEventId(db);
@@ -214,7 +220,6 @@ export function rollForUser(db: Database, user: UserRow, assignmentIds: number[]
   });
   recordSources(db, "swap.updated", ["SwapRequest", "SwapRequestItem", "SwapExcludedSong", "SwapRound"]);
   recordSources(db, "draw.reveal", ["DrawAssignment"]);
-  return mySwapPayload(db, user);
 }
 
 export function swapAudit(db: Database) {

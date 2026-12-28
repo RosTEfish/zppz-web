@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stands in for passwordless sudo. DENY_UNIT names a unit file it may not write.
+[ "$1" = "-n" ] && shift
+if [ "$1" = "tee" ] && [ -n "${DENY_UNIT:-}" ] && [ "$(basename "$2")" = "$DENY_UNIT" ]; then
+  echo "sudo: a password is required" >&2
+  exit 1
+fi
+exec "$@"

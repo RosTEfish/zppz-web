@@ -1,8 +1,9 @@
 # Bun + Elysia backend (pre-cutover)
 
 This directory is the in-progress replacement for `backend/`. Production still
-starts the Python FastAPI process. Do not point systemd at this tree until the
-parity checklist in the pull request is complete.
+starts the Python FastAPI process. Do not set the `BACKEND_RUNTIME` Actions
+variable to `bun` until the differences listed in `PARITY.md` are closed or
+accepted.
 
 ```bash
 cd backend-ts
@@ -14,5 +15,7 @@ bun src/cli/exportOpenapi.ts
 bun src/cli/manage.ts migrate-extracted-charts --dry-run
 ```
 
-Local Compose builds this tree for the API and workers. Production deploy still
-runs `python -m app.prepare` and uvicorn.
+Local Compose builds this tree for the API and workers. Production deploys
+use `scripts/deploy_remote.sh`, which starts Python unless `BACKEND_RUNTIME=bun`.
+`tests/deploy.test.ts` runs that script against a temporary directory with
+stand-ins for sudo, systemd and Python.

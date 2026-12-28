@@ -5,6 +5,7 @@ import type { Database } from "bun:sqlite";
 import { ApiError } from "../../core/errors.ts";
 import { casefold } from "../../core/casefold.ts";
 import { formatNaiveJson, utcNowSqlite } from "../../core/time.ts";
+import { transaction } from "../../db/client.ts";
 
 export const MAX_BAN_FILE_BYTES = 10 * 1024 * 1024;
 const MATCH_TITLE_THRESHOLD = 85;
@@ -93,31 +94,37 @@ export async function parseBanWorkbook(raw: Buffer): Promise<{ entries: Array<{ 
 export async function createBanImport(db: Database, fileName: string, raw: Buffer, uploadedById: number | null, autoPublish = false) {
   if (raw.length > MAX_BAN_FILE_BYTES) throw new Error("Ban 曲 Excel 文件不能超过 10 MB");
   const digest = createHash("sha256").update(raw).digest("hex");
-  const existing = db
-    .query("SELECT * FROM ban_imports WHERE file_sha256 = ? AND parser_version = ? ORDER BY id DESC LIMIT 1")
-    .get(digest, BAN_PARSER_VERSION) as Record<string, unknown> | null;
+  const findExisting = () =>
+    db.query("SELECT * FROM ban_imports WHERE file_sha256 = ? AND parser_version = ? ORDER BY id DESC LIMIT 1").get(digest, BAN_PARSER_VERSION) as Record<string, unknown> | null;
+  const existing = findExisting();
   if (existing) return existing;
   const { entries, issues } = await parseBanWorkbook(raw);
-  const now = utcNowSqlite();
-  db.query(
-    "INSERT INTO ban_imports (file_name, file_sha256, parser_version, status, entry_count, issue_count, preview_json, uploaded_by_id, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
-  ).run(fileName.slice(0, 255) || "banlist.xlsx", digest, BAN_PARSER_VERSION, entries.length, issues.length, JSON.stringify({ issues }), uploadedById, now, now);
-  const record = db.query("SELECT * FROM ban_imports WHERE file_sha256 = ? ORDER BY id DESC LIMIT 1").get(digest) as Record<string, unknown>;
-  for (const item of entries) {
+  return transaction(db, () => {
+    const raced = findExisting();
+    if (raced) return raced;
+    const now = utcNowSqlite();
     db.query(
-      "INSERT INTO ban_entries (import_id, round_label, song_name, artist, remark, normalized_song_name, normalized_artist, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(Number(record.id), item.roundLabel, item.songName, item.artist, item.remark, normalizeText(item.songName), normalizeText(item.artist), now, now);
-  }
-  if (autoPublish) publishBanImport(db, Number(record.id));
-  return db.query("SELECT * FROM ban_imports WHERE id = ?").get(record.id as number) as Record<string, unknown>;
+      "INSERT INTO ban_imports (file_name, file_sha256, parser_version, status, entry_count, issue_count, preview_json, uploaded_by_id, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
+    ).run(fileName.slice(0, 255) || "banlist.xlsx", digest, BAN_PARSER_VERSION, entries.length, issues.length, JSON.stringify({ issues }), uploadedById, now, now);
+    const record = db.query("SELECT * FROM ban_imports WHERE file_sha256 = ? ORDER BY id DESC LIMIT 1").get(digest) as Record<string, unknown>;
+    for (const item of entries) {
+      db.query(
+        "INSERT INTO ban_entries (import_id, round_label, song_name, artist, remark, normalized_song_name, normalized_artist, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(Number(record.id), item.roundLabel, item.songName, item.artist, item.remark, normalizeText(item.songName), normalizeText(item.artist), now, now);
+    }
+    if (autoPublish) publishBanImport(db, Number(record.id));
+    return db.query("SELECT * FROM ban_imports WHERE id = ?").get(record.id as number) as Record<string, unknown>;
+  });
 }
 
 export function publishBanImport(db: Database, importId: number) {
   const record = db.query("SELECT * FROM ban_imports WHERE id = ?").get(importId) as Record<string, unknown> | null;
   if (!record) throw new ApiError(404, "Ban 曲导入版本不存在");
   if (Number(record.entry_count) <= 0) throw new ApiError(409, "没有可发布的 Ban 曲目");
-  db.query("UPDATE ban_imports SET status = 'superseded' WHERE status = 'published'").run();
-  db.query("UPDATE ban_imports SET status = 'published', published_at = ?, updated_at = ? WHERE id = ?").run(utcNowSqlite(), utcNowSqlite(), importId);
+  transaction(db, () => {
+    db.query("UPDATE ban_imports SET status = 'superseded' WHERE status = 'published'").run();
+    db.query("UPDATE ban_imports SET status = 'published', published_at = ?, updated_at = ? WHERE id = ?").run(utcNowSqlite(), utcNowSqlite(), importId);
+  });
   return db.query("SELECT * FROM ban_imports WHERE id = ?").get(importId) as Record<string, unknown>;
 }
 

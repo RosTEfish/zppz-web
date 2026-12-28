@@ -9,7 +9,7 @@ import { allRows, getRow, transaction, type Row } from "../../db/client.ts";
 import { deleteCoverPaths, ensureCoverThumbnail } from "../assets/sync.ts";
 import { deletePreviewBundle, ensurePreviewBundle } from "../preview/service.ts";
 import { recordSources } from "../realtime/outbox.ts";
-import { drainStorageDeletions, enqueueChartStorageDeletion, isExtractedStorage, prepareStoredChart, storePreparedChart, writeChartZip } from "../storage/chartStorage.ts";
+import { drainStorageDeletions, enqueueChartStorageDeletion, enqueueStorageDeletion, extractedObjectKeys, isExtractedStorage, prepareStoredChart, storePreparedChart, writeChartZip } from "../storage/chartStorage.ts";
 import { getObjectStore } from "../storage/objectStorage.ts";
 import { ArchiveParseError, prepareArchive, type ParsedArchive } from "./importer.ts";
 
@@ -36,13 +36,15 @@ function writeCover(parsed: ParsedArchive): string {
 }
 
 function replaceIssues(db: Database, eventId: number, sourceType: string, sourceId: number, fileName: string, issues: Array<{ issueType: string; message: string }>, matchType = sourceType) {
-  db.query("DELETE FROM import_issues WHERE event_id = ? AND source_type = ? AND source_id = ?").run(eventId, matchType, sourceId);
-  const now = utcNowSqlite();
-  for (const issue of issues) {
-    db.query(
-      "INSERT INTO import_issues (event_id, source_type, source_id, file_name, issue_type, message, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(eventId, sourceType, sourceId, fileName, issue.issueType, issue.message.slice(0, 500), now, now);
-  }
+  transaction(db, () => {
+    db.query("DELETE FROM import_issues WHERE event_id = ? AND source_type = ? AND source_id = ?").run(eventId, matchType, sourceId);
+    const now = utcNowSqlite();
+    for (const issue of issues) {
+      db.query(
+        "INSERT INTO import_issues (event_id, source_type, source_id, file_name, issue_type, message, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(eventId, sourceType, sourceId, fileName, issue.issueType, issue.message.slice(0, 500), now, now);
+    }
+  });
 }
 
 /**
@@ -264,6 +266,11 @@ export async function deleteAdminCharts(db: Database, charts: Row[]): Promise<vo
     if (chart.source_submission_id == null && chart.storage_path) storagePaths.add(String(chart.storage_path));
     if (chart.source_submission_type === "admin" && chart.source_submission_id != null) sources.set(Number(chart.source_submission_id), chart);
   }
+  // Listing an extracted chart's objects is async, so resolve every candidate before the transaction.
+  const objectKeys = new Map<string, string[]>();
+  const candidates = charts.map((chart) => chart.storage_path);
+  for (const sourceId of sources.keys()) candidates.push(getRow(db, "SELECT storage_path FROM admin_guess_archives WHERE id = ?", sourceId)?.storage_path);
+  for (const path of candidates) if (path && !objectKeys.has(String(path))) objectKeys.set(String(path), await extractedObjectKeys(String(path)));
   transaction(db, () => {
     for (const chart of charts) db.query("DELETE FROM guess_charts WHERE id = ?").run(chart.id);
     for (const path of [...covers]) if (getRow(db, "SELECT id FROM guess_charts WHERE cover_path = ? LIMIT 1", path)) covers.delete(path);
@@ -278,10 +285,10 @@ export async function deleteAdminCharts(db: Database, charts: Row[]): Promise<vo
       db.query("DELETE FROM admin_guess_archives WHERE id = ?").run(sourceId);
       db.query("DELETE FROM import_issues WHERE event_id = ? AND source_type = 'admin' AND source_id = ?").run(eventId, sourceId);
     }
+    for (const path of storagePaths) for (const key of objectKeys.get(path) ?? [path]) enqueueStorageDeletion(db, key);
     recordSources(db, "guess.state", ["GuessChart"]);
   });
   deleteCoverPaths(covers);
-  for (const path of storagePaths) await enqueueChartStorageDeletion(db, path);
   await drainStorageDeletions(db);
 }
 

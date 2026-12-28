@@ -3,12 +3,13 @@ set -Eeuo pipefail
 
 : "${ZPPZ_APP_PORT:?ZPPZ_APP_PORT is required}"
 : "${ZPPZ_WEB_CONCURRENCY:?ZPPZ_WEB_CONCURRENCY is required}"
-# Production and the default launcher stay on Python. BACKEND_RUNTIME=bun is
-# only for a later explicit switch and is not used by the current deploy.
+# deploy_remote.sh writes the runtime into the web unit. The default is Python.
 BACKEND_RUNTIME="${BACKEND_RUNTIME:-python}"
 if [ "$BACKEND_RUNTIME" = "python" ]; then
   : "${ZPPZ_PYTHON_BIN:?ZPPZ_PYTHON_BIN is required}"
-elif [ "$BACKEND_RUNTIME" != "bun" ]; then
+elif [ "$BACKEND_RUNTIME" = "bun" ]; then
+  bun_bin="${ZPPZ_BUN_BIN:-bun}"
+else
   echo "BACKEND_RUNTIME must be python or bun." >&2
   exit 1
 fi
@@ -44,9 +45,9 @@ stop_children() {
 start_submission_worker() {
   if [ "$BACKEND_RUNTIME" = "bun" ]; then
     if command -v ionice >/dev/null 2>&1; then
-      nice -n 10 ionice -c 2 -n 7 bun src/workers/submissionWorker.ts &
+      nice -n 10 ionice -c 2 -n 7 "$bun_bin" src/workers/submissionWorker.ts &
     else
-      nice -n 10 bun src/workers/submissionWorker.ts &
+      nice -n 10 "$bun_bin" src/workers/submissionWorker.ts &
     fi
     return
   fi
@@ -63,9 +64,9 @@ SUBMISSION_WORKER_CLEANUP=1 start_submission_worker
 worker_pid=$!
 
 if [ "$BACKEND_RUNTIME" = "bun" ]; then
-  bun src/workers/webhookWorker.ts &
+  "$bun_bin" src/workers/webhookWorker.ts &
   webhook_worker_pid=$!
-  PORT="$ZPPZ_APP_PORT" bun src/server.ts &
+  HOST=127.0.0.1 PORT="$ZPPZ_APP_PORT" "$bun_bin" src/server.ts &
   web_pid=$!
 else
   "$ZPPZ_PYTHON_BIN" -m app.webhook_worker &

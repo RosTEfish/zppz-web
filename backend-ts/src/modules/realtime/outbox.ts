@@ -35,6 +35,13 @@ export function recordSources(db: Database, topic: string, sources: string[]): v
   recordDomainEvent(db, topic, { sources });
 }
 
+const RETENTION_ROWS = 2000;
+
+/** Keep the newest events. A client whose cursor is older than that refetches on reconnect. */
+export function pruneDomainEvents(db: Database, keep = RETENTION_ROWS): number {
+  return db.query("DELETE FROM domain_events WHERE id <= (SELECT MAX(id) FROM domain_events) - ?").run(keep).changes;
+}
+
 export function recordJobEvent(
   db: Database,
   job: { id: unknown; status: unknown; stage: unknown; user_id: unknown },

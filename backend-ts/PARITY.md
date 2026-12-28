@@ -47,7 +47,10 @@ over handwritten copies of those strings.
 - Frontend install, `check:api`, lint, unit tests, build, precompress, and Playwright smoke succeed under Bun 1.5.0
 - Playwright smoke boots the Bun API through `scripts/e2e_server.sh`
 - Frontend static assets use the same `Content-Type` values as the current Starlette responses, including charset spacing and `.wasm` / `.json` / `.ico`.
-- `scripts/deploy_remote.sh` and `scripts/run_web_with_worker.sh` accept `BACKEND_RUNTIME=python|bun`. The default remains `python`. The deploy workflow does not set `BACKEND_RUNTIME`.
+- The deploy workflow passes the `BACKEND_RUNTIME` Actions variable (`python` or `bun`, default `python`) to `scripts/deploy_remote.sh`. In Bun mode the script installs the pinned Bun with a checksum, installs `backend-ts` dependencies from the lockfile, writes Bun web and worker units, and checks the Bun worker processes. A failed deployment restores both units for either runtime.
+- The server and the worker supervisor stop cleanly on SIGTERM. Running requests get up to 10 s and workers up to 25 s.
+- `domain_events` keeps the newest 2,000 rows. The submission worker prunes it every minute; Python prunes it from open event streams.
+- Event streams end when the client disconnects, the session expires or the account is deactivated.
 
 ## Live Python/Bun comparison
 
@@ -95,7 +98,9 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 
 ## Remaining differences before cutover
 
-- `BACKEND_RUNTIME=bun` deployment, worker shutdown and `domain_events` pruning, SSE disconnect handling, and error logging still need work.
+- Error logging, Sentry and slow-request logs still need work.
+- `BACKEND_RUNTIME=bun` was rehearsed only with stand-ins for sudo and systemd, not on a real host.
+- Changing the phase schedule does not reject duplicate, inverted or overlapping windows (Python returns 422) and does not move the window of an open swap round. Editing the event does not check that the song pool is complete while submissions are open.
 - Webhook fingerprints, signatures and cover URLs equal the ones Python creates, so switching runtimes does not announce charts again. Callback checks are stricter than Python: carrier-grade NAT addresses (`100.64.0.0/10`) are refused too.
 - Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.

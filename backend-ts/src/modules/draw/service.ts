@@ -4,6 +4,7 @@ import { SONG_POOL_IDENTITIES } from "../../core/roles.ts";
 import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
 import { can, getPhaseStatus } from "../events/phasePolicy.ts";
 import { recordSources } from "../realtime/outbox.ts";
+import { transaction } from "../../db/client.ts";
 import { currentEventId } from "../../http/helpers.ts";
 
 const DRAW_CATEGORIES = ["A", "B", "C"];
@@ -75,7 +76,12 @@ function drawIsDue(db: Database, eventId: number): boolean {
   return false;
 }
 
+/** Reallocates every participant or, on any error, leaves the previous allocation in place. */
 export function runDraw(db: Database, allowRedraw = true) {
+  return transaction(db, () => allocate(db, allowRedraw));
+}
+
+function allocate(db: Database, allowRedraw: boolean) {
   const eventId = currentEventId(db);
   const phase = getPhaseStatus(db);
   if (allowRedraw && phase.active_phase !== "submission_1") {

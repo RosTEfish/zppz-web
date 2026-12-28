@@ -205,6 +205,9 @@ jobs:
       APP_PORT: ${{ vars.APP_PORT || '8000' }}
       KEEP_RELEASES: ${{ vars.KEEP_RELEASES || '5' }}
       SERVER_PIP_INDEX_URL: ${{ vars.SERVER_PIP_INDEX_URL || 'https://pypi.tuna.tsinghua.edu.cn/simple' }}
+      # python or bun. Unset keeps the Python backend.
+      BACKEND_RUNTIME: ${{ vars.BACKEND_RUNTIME || 'python' }}
+      SERVER_NPM_REGISTRY_URL: ${{ vars.SERVER_NPM_REGISTRY_URL || 'https://registry.npmmirror.com' }}
       R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
       R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
       RAW_OWNER_USER_CODE: ${{ vars.OWNER_USER_CODE }}
@@ -238,6 +241,14 @@ jobs:
           done
           if [[ ! "$SERVER_PIP_INDEX_URL" =~ ^https://[A-Za-z0-9._~:/-]+$ ]]; then
             echo "::error::SERVER_PIP_INDEX_URL must be a plain HTTPS package-index URL."
+            missing=1
+          fi
+          if [[ ! "$SERVER_NPM_REGISTRY_URL" =~ ^https://[A-Za-z0-9._~:/-]+$ ]]; then
+            echo "::error::SERVER_NPM_REGISTRY_URL must be a plain HTTPS registry URL."
+            missing=1
+          fi
+          if [ "$BACKEND_RUNTIME" != "python" ] && [ "$BACKEND_RUNTIME" != "bun" ]; then
+            echo "::error::BACKEND_RUNTIME must be python or bun."
             missing=1
           fi
           for name in R2_ACCOUNT_ID R2_BUCKET_NAME R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY WEBHOOK_SIGNING_MASTER_KEY; do
@@ -398,6 +409,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f backend/requirements.txt
+          test -f backend-ts/bun.lock
           test -x backend/bin/zppz-chart-validate
           test -f frontend/dist/robots.txt
           test -f frontend/dist/llms.txt
@@ -471,7 +483,7 @@ jobs:
           ssh -o StrictHostKeyChecking=accept-new \
             -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o TCPKeepAlive=yes \
             -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_NAME='$RELEASE_NAME' SERVICE_NAME='$SERVICE_NAME' APP_PORT='$APP_PORT' KEEP_RELEASES='$KEEP_RELEASES' SERVER_PIP_INDEX_URL='$SERVER_PIP_INDEX_URL' STORAGE_CONFIG_PATH='$DEPLOY_PATH/.deploy/incoming/${RELEASE_NAME}.storage.env' OWNER_USER_CODE_B64='$OWNER_USER_CODE_B64' bash -s" \
+            "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_NAME='$RELEASE_NAME' SERVICE_NAME='$SERVICE_NAME' APP_PORT='$APP_PORT' KEEP_RELEASES='$KEEP_RELEASES' SERVER_PIP_INDEX_URL='$SERVER_PIP_INDEX_URL' BACKEND_RUNTIME='$BACKEND_RUNTIME' SERVER_NPM_REGISTRY_URL='$SERVER_NPM_REGISTRY_URL' STORAGE_CONFIG_PATH='$DEPLOY_PATH/.deploy/incoming/${RELEASE_NAME}.storage.env' OWNER_USER_CODE_B64='$OWNER_USER_CODE_B64' bash -s" \
             < scripts/deploy_remote.sh
 
       - name: Remove temporary credential files

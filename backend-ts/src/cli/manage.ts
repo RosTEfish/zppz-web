@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { getDb } from "../db/client.ts";
+import { getDb, transaction } from "../db/client.ts";
 import { ensureRoles, loadUserByCode, setUserRoles } from "../core/session.ts";
 import { utcNowSqlite } from "../core/time.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
@@ -32,24 +32,26 @@ if (command === "set-owner") {
     console.error(`user is inactive: ${userCode}`);
     process.exit(1);
   }
-  const owners = db
-    .query(
-      "SELECT users.id FROM users JOIN user_roles ON user_roles.user_id = users.id JOIN roles ON roles.id = user_roles.role_id WHERE roles.name = 'owner'",
-    )
-    .all() as Array<{ id: number }>;
   const previous: string[] = [];
-  for (const owner of owners) {
-    if (owner.id === target.id) continue;
-    const current = loadUserByCode(db, (db.query("SELECT user_code FROM users WHERE id = ?").get(owner.id) as { user_code: string }).user_code)!;
-    previous.push(current.user_code);
-    const next = current.roles.filter((role) => role.name !== "owner").map((role) => role.id);
-    if (!current.roles.some((role) => role.name === "admin")) next.push(roles.admin!.id);
-    setUserRoles(db, owner.id, next);
-  }
-  if (!target.roles.some((role) => role.name === "owner")) {
-    setUserRoles(db, target.id, [...target.roles.map((role) => role.id), roles.owner!.id]);
-  }
-  db.query("UPDATE users SET updated_at = ? WHERE id = ?").run(utcNowSqlite(), target.id);
+  transaction(db, () => {
+    const owners = db
+      .query(
+        "SELECT users.id FROM users JOIN user_roles ON user_roles.user_id = users.id JOIN roles ON roles.id = user_roles.role_id WHERE roles.name = 'owner'",
+      )
+      .all() as Array<{ id: number }>;
+    for (const owner of owners) {
+      if (owner.id === target.id) continue;
+      const current = loadUserByCode(db, (db.query("SELECT user_code FROM users WHERE id = ?").get(owner.id) as { user_code: string }).user_code)!;
+      previous.push(current.user_code);
+      const next = current.roles.filter((role) => role.name !== "owner").map((role) => role.id);
+      if (!current.roles.some((role) => role.name === "admin")) next.push(roles.admin!.id);
+      setUserRoles(db, owner.id, next);
+    }
+    if (!target.roles.some((role) => role.name === "owner")) {
+      setUserRoles(db, target.id, [...target.roles.map((role) => role.id), roles.owner!.id]);
+    }
+    db.query("UPDATE users SET updated_at = ? WHERE id = ?").run(utcNowSqlite(), target.id);
+  });
   console.log(`owner set to ${userCode}`);
   if (previous.length) console.log(`previous owners demoted: ${previous.join(", ")}`);
 } else if (command === "storage-check") {

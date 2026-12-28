@@ -6,7 +6,7 @@ import { ApiError } from "../core/errors.ts";
 import { hasRole, isOwner, publicUserPayload, userPayload, type UserRow } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
 import { formatAwareJson, formatNaiveJson, utcNowSqlite } from "../core/time.ts";
-import { getDb } from "../db/client.ts";
+import { getDb, transaction } from "../db/client.ts";
 import { fileStatHeaders } from "../modules/storage/downloads.ts";
 import { getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
 
@@ -24,16 +24,20 @@ export function requireRoles(user: UserRow, roles: string[]): void {
 
 
 export function currentEventId(db: Database = getDb()): number {
-  let event = db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;
-  if (!event) {
+  const current = () => db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;
+  const event = current();
+  if (event) return event.id;
+  return transaction(db, () => {
+    const raced = current();
+    if (raced) return raced.id;
     const now = utcNowSqlite();
     db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES ('这谱谱这 #5', 'zppz-current', 1, ?, ?)").run(now, now);
-    event = db.query("SELECT id FROM events WHERE slug = 'zppz-current'").get() as { id: number };
+    const { id } = db.query("SELECT id FROM events WHERE slug = 'zppz-current'").get() as { id: number };
     db.query(
       `INSERT INTO event_settings (event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant, true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit, announcement_text, guess_chart_metadata_version, phase_mode, created_at, updated_at) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', ?, ?)`,
-    ).run(event.id, now, now);
-  }
-  return event.id;
+    ).run(id, now, now);
+    return id;
+  });
 }
 
 export function eventRead(db: Database, eventId: number) {
