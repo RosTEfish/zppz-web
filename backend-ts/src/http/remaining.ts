@@ -6,6 +6,8 @@ import { formatNaiveJson } from "../core/time.ts";
 import { getSettings } from "../core/config.ts";
 import { ApiError } from "../core/errors.ts";
 import { getDb, getRow, type Row } from "../db/client.ts";
+import { can, getPhaseStatus } from "../modules/events/phasePolicy.ts";
+import { chartGroupIdentity } from "../modules/guessGame/service.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import {
   fileDownloadResponse,
@@ -84,6 +86,26 @@ export function serializeChart(db: ReturnType<typeof getDb>, chart: Record<strin
     delete payload.cover_thumb_path;
   }
   return payload;
+}
+
+/** Public guess-page payload. Vote totals stay admin-only. */
+export function serializePublicChart(db: Database, chart: Row, userId: number | null) {
+  const status = getPhaseStatus(db);
+  const type = String(chart.source_submission_type);
+  const source = ["normal", "j", "exhibition"].includes(type)
+    ? getRow(db, "SELECT storage_path, public_storage_path, public_package_status FROM submissions WHERE id = ?", chart.source_submission_id)
+    : null;
+  return {
+    ...serializeChart(db, chart, userId),
+    designer: chart.designer,
+    love_votes: 0,
+    funny_votes: 0,
+    designer_guess_group: chartGroupIdentity(chart),
+    can_download: type === "admin" || Boolean(source?.public_package_status === "ready" && (isExtractedStorage(String(source.storage_path)) || source.public_storage_path)),
+    can_vote: type !== "exhibition" && can(status, "quality_vote"),
+    can_comment: true,
+    can_author_guess: ["normal", "j"].includes(type) && can(status, "author_guess"),
+  };
 }
 
 function submitterLabel(user: { display_name?: unknown; user_code?: unknown } | null): string {

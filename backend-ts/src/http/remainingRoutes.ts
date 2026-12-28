@@ -23,6 +23,7 @@ import { cancelIntent, completeLegacyUpload, confirmIntent, createParticipantInt
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import { fileDownloadDisposition, MAX_BATCH_FILES, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
+import { authorGuessState, designerGuessOverview, setAuthorGuess, visibleChart } from "../modules/guessGame/service.ts";
 import { chartPreviewManifest, manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { parseLocalAssetToken } from "../modules/preview/tokens.ts";
 import {
@@ -38,7 +39,7 @@ import {
   validateAssetSignature,
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
-import { chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, submissionDownload } from "./remaining.ts";
+import { chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, serializePublicChart, submissionDownload } from "./remaining.ts";
 
 const idParam = t.Object({ id: t.Numeric() });
 const chartIdParam = t.Object({ chart_id: t.Numeric() });
@@ -313,7 +314,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     );
     set.headers.vary = "Cookie";
     set.headers["cache-control"] = user ? "private, no-store" : "public, max-age=0, s-maxage=30, stale-while-revalidate=60";
-    return rows.map((row) => serializeChart(db, row, user?.id ?? null));
+    return rows.map((row) => serializePublicChart(db, row, user?.id ?? null));
   })
   .get(
     "/api/v1/guess-game/charts/download.zip",
@@ -397,7 +398,8 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/guess-game/charts/:chart_id/comments",
     ({ params }) => {
       const db = getDb();
-      const rows = db.query("SELECT * FROM guess_comments WHERE chart_id = ? ORDER BY created_at").all(Number(params.chart_id)) as Array<Record<string, unknown>>;
+      const chart = visibleChart(db, params.chart_id);
+      const rows = db.query("SELECT * FROM guess_comments WHERE chart_id = ? ORDER BY created_at DESC, id DESC").all(Number(chart.id)) as Array<Record<string, unknown>>;
       return rows.map((row) => ({ id: row.id, content: row.content, user: publicUserPayload(loadUserWithRoles(db, Number(row.user_id))!), created_at: formatNaiveJson(String(row.created_at)) }));
     },
     { params: chartIdParam },
@@ -407,8 +409,9 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, params, body }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      db.query("INSERT INTO guess_comments (chart_id, user_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(Number(params.chart_id), user.id, body.content, utcNowSqlite(), utcNowSqlite());
-      const row = db.query("SELECT * FROM guess_comments WHERE user_id = ? ORDER BY id DESC LIMIT 1").get(user.id) as Record<string, unknown>;
+      const chart = visibleChart(db, params.chart_id);
+      const now = utcNowSqlite();
+      const row = getRow(db, "INSERT INTO guess_comments (chart_id, user_id, content, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING *", chart.id, user.id, body.content, now, now)!;
       recordSources(db, "guess.state", ["GuessComment"]);
       return { id: row.id, content: row.content, user: publicUserPayload(user), created_at: formatNaiveJson(String(row.created_at)) };
     },
@@ -425,84 +428,18 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     },
     { params: chartIdParam },
   )
-  .get(
-    "/api/v1/guess-game/charts/:chart_id/designer-guess",
-    ({ request }) => {
-      const db = getDb();
-      const user = optionalUser(db, request);
-      return { can_guess: Boolean(user && can(getPhaseStatus(db), "author_guess")), candidates: [], my_guess_user_id: null };
-    },
-    { params: chartIdParam },
-  )
-  .put(
-    "/api/v1/guess-game/charts/:chart_id/designer-guess",
-    ({ request, params, body }) => {
-      const db = getDb();
-      const current = requireUser(db, request);
-      if (!can(getPhaseStatus(db), "author_guess")) throw new ApiError(409, "当前阶段不能猜测作者");
-      db.query("INSERT OR REPLACE INTO guess_author_guesses (chart_id, user_id, guessed_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
-        Number(params.chart_id),
-        current.id,
-        body.guessed_user_id,
-        utcNowSqlite(),
-        utcNowSqlite(),
-      );
-      recordSources(db, "guess.state", ["GuessAuthorGuess"]);
-      return { message: "已保存谱师猜测" };
-    },
-    { params: chartIdParam, body: t.Object({ guessed_user_id: t.Integer() }) },
-  )
-  .delete(
-    "/api/v1/guess-game/charts/:chart_id/designer-guess",
-    ({ request, params }) => {
-      const db = getDb();
-      const current = requireUser(db, request);
-      if (!can(getPhaseStatus(db), "author_guess")) throw new ApiError(409, "当前阶段不能猜测作者");
-      db.query("DELETE FROM guess_author_guesses WHERE chart_id = ? AND user_id = ?").run(Number(params.chart_id), current.id);
-      recordSources(db, "guess.state", ["GuessAuthorGuess"]);
-      return { message: "已清除谱师猜测" };
-    },
-    { params: chartIdParam },
-  )
-  .get(
-    "/api/v1/guess-game/charts/:chart_id/author-guess",
-    ({ request }) => {
-      const db = getDb();
-      const user = optionalUser(db, request);
-      return { can_guess: Boolean(user && can(getPhaseStatus(db), "author_guess")), candidates: [], my_guess_user_id: null };
-    },
-    { params: chartIdParam },
-  )
-  .put(
-    "/api/v1/guess-game/charts/:chart_id/author-guess",
-    ({ request, params, body }) => {
-      const db = getDb();
-      const current = requireUser(db, request);
-      if (!can(getPhaseStatus(db), "author_guess")) throw new ApiError(409, "当前阶段不能猜测作者");
-      db.query("INSERT OR REPLACE INTO guess_author_guesses (chart_id, user_id, guessed_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(
-        Number(params.chart_id),
-        current.id,
-        body.guessed_user_id,
-        utcNowSqlite(),
-        utcNowSqlite(),
-      );
-      recordSources(db, "guess.state", ["GuessAuthorGuess"]);
-      return { message: "已保存谱师猜测" };
-    },
-    { params: chartIdParam, body: t.Object({ guessed_user_id: t.Integer() }) },
-  )
-  .delete(
-    "/api/v1/guess-game/charts/:chart_id/author-guess",
-    ({ request, params }) => {
-      const db = getDb();
-      const current = requireUser(db, request);
-      if (!can(getPhaseStatus(db), "author_guess")) throw new ApiError(409, "当前阶段不能猜测作者");
-      db.query("DELETE FROM guess_author_guesses WHERE chart_id = ? AND user_id = ?").run(Number(params.chart_id), current.id);
-      recordSources(db, "guess.state", ["GuessAuthorGuess"]);
-      return { message: "已清除谱师猜测" };
-    },
-    { params: chartIdParam },
-  )
+  .get("/api/v1/guess-game/charts/:chart_id/designer-guess", ({ request, params }) => authorGuessState(getDb(), optionalUser(getDb(), request), params.chart_id), { params: chartIdParam })
+  .put("/api/v1/guess-game/charts/:chart_id/designer-guess", ({ request, params, body }) => saveAuthorGuess(request, params.chart_id, body.guessed_user_id), {
+    params: chartIdParam,
+    body: t.Object({ guessed_user_id: t.Integer() }),
+  })
+  .delete("/api/v1/guess-game/charts/:chart_id/designer-guess", ({ request, params }) => saveAuthorGuess(request, params.chart_id, null), { params: chartIdParam })
+  .get("/api/v1/guess-game/charts/:chart_id/author-guess", ({ request, params }) => authorGuessState(getDb(), optionalUser(getDb(), request), params.chart_id), { params: chartIdParam })
+  .put("/api/v1/guess-game/charts/:chart_id/author-guess", ({ request, params, body }) => saveAuthorGuess(request, params.chart_id, body.guessed_user_id), {
+    params: chartIdParam,
+    body: t.Object({ guessed_user_id: t.Integer() }),
+  })
+  .delete("/api/v1/guess-game/charts/:chart_id/author-guess", ({ request, params }) => saveAuthorGuess(request, params.chart_id, null), { params: chartIdParam })
   .get(
     "/api/v1/guess-game/charts/:chart_id",
     ({ request, params, set }) => {
@@ -513,26 +450,14 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       db.query("UPDATE guess_charts SET plays = plays + 1 WHERE id = ?").run(chart.id);
       const fresh = db.query("SELECT * FROM guess_charts WHERE id = ?").get(chart.id as number) as Record<string, unknown>;
       set.headers["cache-control"] = "private, no-store";
-      return serializeChart(db, fresh, user?.id ?? null);
+      return serializePublicChart(db, fresh, user?.id ?? null);
     },
     { params: chartIdParam },
   )
   .get("/api/v1/guess-game/vote-quota", ({ request }) => {
     const db = getDb();
     const user = requireUser(db, request);
-    const eventId = currentEventId(db);
-    const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(eventId) as Record<string, number>;
-    const used = { below_14: 0, at_least_14: 0 };
-    const rows = db
-      .query(
-        "SELECT guess_charts.level, guess_charts.love_vote_bucket_override FROM guess_votes JOIN guess_charts ON guess_charts.id = guess_votes.chart_id WHERE guess_charts.event_id = ? AND guess_votes.user_id = ? AND guess_votes.vote_type = 'love' AND guess_charts.source_submission_type != 'exhibition'",
-      )
-      .all(eventId, user.id) as Array<{ level: string; love_vote_bucket_override: string | null }>;
-    for (const row of rows) used[loveBucket(row.level, row.love_vote_bucket_override)] += 1;
-    return {
-      below_14: { used: used.below_14, limit: settings.true_love_vote_limit_below_14, remaining: Math.max(Number(settings.true_love_vote_limit_below_14) - used.below_14, 0) },
-      at_least_14: { used: used.at_least_14, limit: settings.true_love_vote_limit_at_least_14, remaining: Math.max(Number(settings.true_love_vote_limit_at_least_14) - used.at_least_14, 0) },
-    };
+    return loveVoteQuota(db, user.id);
   })
   .post(
     "/api/v1/guess-game/vote",
@@ -544,16 +469,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, body }) => voteChart(request, body, "DELETE"),
     { body: t.Object({ chart_id: t.Integer(), vote_type: t.String() }) },
   )
-  .get("/api/v1/guess-game/designer-guesses", ({ request }) => {
-    const db = getDb();
-    const user = optionalUser(db, request);
-    const canView = Boolean(user && can(getPhaseStatus(db), "normal_submission_public"));
-    if (!canView) return { can_guess: false, candidates: [], states: [] };
-    const eventId = currentEventId(db);
-    const charts = db.query("SELECT * FROM guess_charts WHERE event_id = ? AND source_submission_type IN ('normal','j') ORDER BY id").all(eventId) as Array<Record<string, unknown>>;
-    const candidates = db.query("SELECT user_id, display_id FROM guess_author_candidates WHERE event_id = ?").all(eventId);
-    return { can_guess: can(getPhaseStatus(db), "author_guess"), candidates, states: charts.map((chart) => ({ chart_id: chart.id, guessed_user_id: null })) };
-  })
+  .get("/api/v1/guess-game/designer-guesses", ({ request }) => designerGuessOverview(getDb(), optionalUser(getDb(), request)))
   .get("/api/v1/admin/guess-game/charts", ({ request }) => {
     const db = getDb();
     requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
@@ -1113,6 +1029,30 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     return songs.map((song) => serializeSong(db, song, true));
   });
 
+function loveVoteQuota(db: ReturnType<typeof getDb>, userId: number) {
+  const eventId = currentEventId(db);
+  const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(eventId) as Record<string, number>;
+  const rows = db
+    .query(
+      "SELECT guess_charts.level, guess_charts.love_vote_bucket_override FROM guess_votes JOIN guess_charts ON guess_charts.id = guess_votes.chart_id WHERE guess_charts.event_id = ? AND guess_votes.user_id = ? AND guess_votes.vote_type = 'love' AND guess_charts.source_submission_type != 'exhibition'",
+    )
+    .all(eventId, userId) as Array<{ level: string; love_vote_bucket_override: string | null }>;
+  const quota = (bucket: ReturnType<typeof loveBucket>, limit: number) => {
+    const used = rows.filter((row) => loveBucket(row.level, row.love_vote_bucket_override) === bucket).length;
+    return { used, limit, remaining: Math.max(limit - used, 0) };
+  };
+  return {
+    below_14: quota("below_14", Number(settings.true_love_vote_limit_below_14)),
+    at_least_14: quota("at_least_14", Number(settings.true_love_vote_limit_at_least_14)),
+  };
+}
+
+function saveAuthorGuess(request: Request, chartId: number, guessedUserId: number | null) {
+  const db = getDb();
+  setAuthorGuess(db, requireUser(db, request), chartId, guessedUserId);
+  return { message: guessedUserId == null ? "已清除谱师猜测" : "已保存谱师猜测" };
+}
+
 function voteChart(request: Request, body: { chart_id: number; vote_type: string }, method: "POST" | "DELETE") {
   const db = getDb();
   const user = requireUser(db, request);
@@ -1120,23 +1060,14 @@ function voteChart(request: Request, body: { chart_id: number; vote_type: string
   const chartId = body.chart_id;
   const voteType = body.vote_type;
   if (!["love", "funny"].includes(voteType)) throw new ApiError(400, "投票类型只能是 love 或 funny");
-  const chart = db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(chartId, currentEventId(db)) as Record<string, unknown> | null;
-  if (!chart) throw new ApiError(404, "谱面不存在");
+  const chart = visibleChart(db, chartId);
+  if (chart.source_submission_type === "exhibition") throw new ApiError(403, "场外谱面不支持质量投票");
   if (method === "POST") {
     const existing = db.query("SELECT id FROM guess_votes WHERE chart_id = ? AND user_id = ? AND vote_type = ?").get(chartId, user.id, voteType);
     if (!existing) {
       if (voteType === "love") {
         const bucket = loveBucket(String(chart.level), chart.love_vote_bucket_override);
-        const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(currentEventId(db)) as Record<string, number>;
-        const used = (
-          db
-            .query(
-              "SELECT guess_charts.level, guess_charts.love_vote_bucket_override FROM guess_votes JOIN guess_charts ON guess_charts.id = guess_votes.chart_id WHERE guess_charts.event_id = ? AND guess_votes.user_id = ? AND guess_votes.vote_type = 'love' AND guess_charts.source_submission_type != 'exhibition'",
-            )
-            .all(currentEventId(db), user.id) as Array<{ level: string; love_vote_bucket_override: string | null }>
-        ).filter((row) => loveBucket(row.level, row.love_vote_bucket_override) === bucket).length;
-        const limit = bucket === "below_14" ? Number(settings.true_love_vote_limit_below_14) : Number(settings.true_love_vote_limit_at_least_14);
-        if (used >= limit) throw new ApiError(400, `你的 ${bucket === "below_14" ? "<14 真爱票" : "≥14 真爱票"}额度已用完`);
+        if (!loveVoteQuota(db, user.id)[bucket].remaining) throw new ApiError(400, `你的 ${bucket === "below_14" ? "<14 真爱票" : "≥14 真爱票"}额度已用完`);
       } else {
         const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(currentEventId(db)) as Record<string, number>;
         const used = (
@@ -1155,5 +1086,5 @@ function voteChart(request: Request, body: { chart_id: number; vote_type: string
   }
   recordSources(db, "guess.state", ["GuessVote"]);
   const myVotes = (db.query("SELECT vote_type FROM guess_votes WHERE chart_id = ? AND user_id = ?").all(chartId, user.id) as Array<{ vote_type: string }>).map((row) => row.vote_type);
-  return { message: method === "POST" ? "已投票" : "已取消投票", my_votes: myVotes.sort(), vote_counts: { love: 0, funny: 0 } };
+  return { message: method === "POST" ? "已投票" : "已取消投票", my_votes: myVotes.sort(), vote_counts: { love: 0, funny: 0 }, love_vote_quota: loveVoteQuota(db, user.id) };
 }

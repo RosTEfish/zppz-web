@@ -1,3 +1,4 @@
+import type { Server } from "bun";
 import { Elysia, t, ValidationError } from "elysia";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, resolve } from "node:path";
@@ -58,9 +59,9 @@ const LLMS_TXT_FALLBACK =
   "# www.przppz.club\n\nZPPZ Arena is an event platform for music chart submissions, draws, and interaction.\n";
 const rawJsonBodies = new WeakMap<Request, string>();
 
-function clientContext(request: Request): { ip: string; enforceIp: boolean } {
+function clientContext(request: Request, server: Server<unknown> | null): { ip: string; enforceIp: boolean } {
   const settings = getSettings();
-  const peer = request.headers.get("x-zppz-peer") || "127.0.0.1";
+  const peer = server?.requestIP(request)?.address ?? null;
   const ip = resolveClientIp(peer, request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"), settings.trustedProxies);
   return { ip, enforceIp: clientIpBudgetApplies(ip, settings.trustedProxies) };
 }
@@ -391,9 +392,9 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     })
     .get("/health", () => ({ status: "ok" }))
     .get("/openapi.json", async () => buildOpenApiDocument())
-    .post("/api/v1/auth/register", async ({ request, set, body, cookie }) => {
+    .post("/api/v1/auth/register", async ({ request, server, set, body, cookie }) => {
       const db = getDb();
-      const { ip, enforceIp } = clientContext(request);
+      const { ip, enforceIp } = clientContext(request, server);
       if (enforceIp) {
         rejectLimited(registrationRetryAfter(ip));
         recordRegistration(ip);
@@ -425,9 +426,9 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         identity: t.Optional(t.String()),
       }),
     })
-    .post("/api/v1/auth/login", async ({ request, body, cookie }) => {
+    .post("/api/v1/auth/login", async ({ request, server, body, cookie }) => {
       const db = getDb();
-      const { ip, enforceIp } = clientContext(request);
+      const { ip, enforceIp } = clientContext(request, server);
       const userCode = body.user_code;
       const password = body.password;
       rejectLimited(loginRetryAfter(ip, userCode, enforceIp));
@@ -478,10 +479,10 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       setUserRoles(db, user.id, [...preserved, roles[identity]!.id]);
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
     }, { body: t.Object({ display_name: t.String(), identity: t.String() }) })
-    .post("/api/v1/auth/change-password", async ({ request, body }) => {
+    .post("/api/v1/auth/change-password", async ({ request, server, body }) => {
       const db = getDb();
       const current = requireCurrentSession(db, request);
-      const { ip, enforceIp } = clientContext(request);
+      const { ip, enforceIp } = clientContext(request, server);
       rejectLimited(passwordChangeRetryAfter(ip, current.user.user_code, enforceIp));
       const oldPassword = body.old_password;
       const newPassword = body.new_password;

@@ -3,7 +3,6 @@ import { extname, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getSettings, repoRoot } from "../core/config.ts";
 import { ApiError } from "../core/errors.ts";
-import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
 import { hasRole, isOwner, publicUserPayload, userPayload, type UserRow } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
 import { formatAwareJson, formatNaiveJson, utcNowSqlite } from "../core/time.ts";
@@ -15,18 +14,6 @@ export const FRONTEND_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stal
 export const TEXT_RESOURCE_CACHE_CONTROL = "public, max-age=300";
 export const PUBLIC_API_CACHE_CONTROL = "public, max-age=30, s-maxage=30, stale-while-revalidate=60";
 export const ANONYMOUS_BOOTSTRAP_CACHE_CONTROL = "public, max-age=0, s-maxage=30, stale-while-revalidate=60";
-
-export function clientContext(request: Request): { ip: string; enforceIp: boolean } {
-  const settings = getSettings();
-  const peer = request.headers.get("x-zppz-peer") || "127.0.0.1";
-  const ip = resolveClientIp(peer, request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"), settings.trustedProxies);
-  return { ip, enforceIp: clientIpBudgetApplies(ip, settings.trustedProxies) };
-}
-
-export function rejectLimited(retryAfter: number | null): void {
-  if (retryAfter == null) return;
-  throw new ApiError(429, "尝试次数过多，请稍后再试", { "Retry-After": String(retryAfter) });
-}
 
 export function requireRoles(user: UserRow, roles: string[]): void {
   if (isOwner(user) && roles.some((role) => role === "admin" || role === "pool_editor" || role === "owner")) return;
