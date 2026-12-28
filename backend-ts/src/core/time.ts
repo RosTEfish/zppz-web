@@ -38,8 +38,10 @@ type WallInstant = {
   add(duration: { hours: number }): WallInstant;
 };
 
+const { Temporal } = globalThis as unknown as { Temporal: { Now: { instant(): WallInstant }; Instant: { from(text: string): WallInstant } } };
+
 function wallClock(): { instant(): WallInstant } {
-  return (globalThis as unknown as { Temporal: { Now: { instant(): WallInstant } } }).Temporal.Now;
+  return Temporal.Now;
 }
 
 function sqliteFromInstant(instant: WallInstant): string {
@@ -51,6 +53,15 @@ function sqliteFromInstant(instant: WallInstant): string {
 
 export function utcNowSqlite(): string {
   return sqliteFromInstant(wallClock().instant());
+}
+
+/** An ISO timestamp from a request, as stored. Without an offset it is UTC. Null when it is not a timestamp. */
+export function sqliteFromInput(value: string): string | null {
+  try {
+    return sqliteFromInstant(Temporal.Instant.from(/(?:z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : `${value}Z`));
+  } catch {
+    return null;
+  }
 }
 
 export function parseSqliteUtc(value: string | Date | null | undefined): Date | null {

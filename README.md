@@ -99,7 +99,7 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:100
 
 `SERVER_PIP_INDEX_URL` 建议设为 `https://pypi.tuna.tsinghua.edu.cn/simple`。远程服务器升级 pip 和安装依赖时会先使用该镜像；失败后自动完整重试官方 `https://pypi.org/simple`。GitHub Actions 自身的验证仍使用官方 PyPI 源。前端依赖由 Bun 安装。
 
-`BACKEND_RUNTIME` 决定生产启动哪个后端：`python`（默认，未配置时也是它）或 `bun`。设为 `bun` 后，下一次部署会在 `$DEPLOY_PATH/.deploy` 里安装校验过的固定版本 Bun，安装 `backend-ts` 依赖，并把 Web 和 worker 单元改为 Bun；改回 `python` 再部署一次即可切回。开关只认这个变量，服务器 `.env` 里的同名行会被部署脚本删除。部署失败时，Web 和 worker 单元会一起恢复到上一版。`SERVER_NPM_REGISTRY_URL` 只在 `bun` 模式下使用，默认 `https://registry.npmmirror.com`，失败后重试 `https://registry.npmjs.org`。切换前请先确认 `backend-ts/PARITY.md` 列出的剩余差异。
+`BACKEND_RUNTIME` 决定生产启动哪个后端：`python`（默认，未配置时也是它）或 `bun`。设为 `bun` 后，下一次部署会在 `$DEPLOY_PATH/.deploy` 里安装校验过的固定版本 Bun，安装 `backend-ts` 依赖，并把 Web 和 worker 单元改为 Bun；改回 `python` 再部署一次即可切回。开关只认这个变量，服务器 `.env` 里的同名行会被部署脚本删除。部署或替换 Bun 版本失败时，Web 和 worker 单元会一起恢复到上一版；纯 Python 部署的命令、单元文件和回滚步骤与引入 Bun 之前相同。`SERVER_NPM_REGISTRY_URL` 只在 `bun` 模式下使用，默认 `https://registry.npmmirror.com`，失败后重试 `https://registry.npmjs.org`。切换前请先确认 `backend-ts/PARITY.md` 列出的剩余差异。
 
 `OWNER_USER_CODE` 填写网站登录使用的账号 ID（`user_code`），而不是昵称、QQ 号或 GitHub 用户名。目标账号必须已经注册并处于启用状态；配置后，每次部署都会把该账号同步为唯一 Owner，并把原 Owner 保留为管理员。变量为空或未配置时，部署不会修改现有 Owner；变量非空但账号无效时，部署会失败并保留原 Owner。
 

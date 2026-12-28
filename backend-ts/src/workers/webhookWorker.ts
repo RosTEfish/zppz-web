@@ -1,4 +1,5 @@
 import { getSettings } from "../core/config.ts";
+import { closeErrorTracking, initErrorTracking } from "../modules/observability/errorTracking.ts";
 import { cleanupExpiredAssets, materializePublicationEvents, processNextDelivery } from "../modules/webhooks/service.ts";
 
 let stopping = false;
@@ -9,6 +10,7 @@ process.on("SIGINT", () => {
   stopping = true;
 });
 
+await initErrorTracking({ captureLoggedErrors: true });
 console.log("webhook worker started");
 let nextScan = 0;
 let nextCleanup = 0;
@@ -24,4 +26,5 @@ while (!stopping) {
   }
   if (!(await processNextDelivery())) await Bun.sleep(250);
 }
+await closeErrorTracking();
 console.log("webhook worker stopped");

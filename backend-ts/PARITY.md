@@ -29,7 +29,9 @@ over handwritten copies of those strings.
 - Domain events use the Python outbox topics and payloads (`sources` or `jobs`). Song-pool writes do not emit `contest.updated`, matching SQLAlchemy's watch list.
 - Submission worker, webhook worker, and supervisor loops
 - `manage` set-owner, storage-check, preview-check, worker-check, worker-recover, migrate-extracted-charts
-- Banlist workbook seed during prepare
+- `prepare` seeds the Ban list and fills in missing guess chart metadata. It leaves a Ban list imported by an administrator in place, stops the deployment if the bundled workbook cannot be imported, and drains queued storage deletions. Both backends parse the bundled workbook to the same 168 entries.
+- Saving the phase schedule rejects duplicate, inverted and overlapping windows with 422, keeps phase row ids, and moves the window of an open swap round in the same transaction. Editing the event while submissions are open checks that the song pool is complete.
+- Unexpected errors are logged with their stack. With `SENTRY_DSN` set, the server and both workers report through `@sentry/bun`, which is loaded only then. Slow requests and `contest_signals` are logged, and `/api/v1/admin/metrics` uses the names in the main README.
 - Bundled asset sync, including background WebP conversion and cover thumbnails
 - Guess and archive chart downloads, including public versus original ZIP contents and Python download names
 - Local and R2 object storage adapters, signed preview tokens, and chart and batch ZIP downloads written from disk through `@zip.js/zip.js`
@@ -47,7 +49,7 @@ over handwritten copies of those strings.
 - Frontend install, `check:api`, lint, unit tests, build, precompress, and Playwright smoke succeed under Bun 1.5.0
 - Playwright smoke boots the Bun API through `scripts/e2e_server.sh`
 - Frontend static assets use the same `Content-Type` values as the current Starlette responses, including charset spacing and `.wasm` / `.json` / `.ico`.
-- The deploy workflow passes the `BACKEND_RUNTIME` Actions variable (`python` or `bun`, default `python`) to `scripts/deploy_remote.sh`. In Bun mode the script installs the pinned Bun with a checksum, installs `backend-ts` dependencies from the lockfile, writes Bun web and worker units, and checks the Bun worker processes. A failed deployment restores both units for either runtime.
+- The deploy workflow passes the `BACKEND_RUNTIME` Actions variable (`python` or `bun`, default `python`) to `scripts/deploy_remote.sh`. In Bun mode the script installs the pinned Bun with a checksum, installs `backend-ts` dependencies from the lockfile, writes Bun web and worker units, and checks the Bun worker processes. When the deployment installs or replaces a Bun release, a failure restores both units. Otherwise Python deployments run the same privileged commands and write the same units as before Bun support; `tests/deploy.test.ts` compares them.
 - The server and the worker supervisor stop cleanly on SIGTERM. Running requests get up to 10 s and workers up to 25 s.
 - `domain_events` keeps the newest 2,000 rows. The submission worker prunes it every minute; Python prunes it from open event streams.
 - Event streams end when the client disconnects, the session expires or the account is deactivated.
@@ -98,9 +100,8 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 
 ## Remaining differences before cutover
 
-- Error logging, Sentry and slow-request logs still need work.
 - `BACKEND_RUNTIME=bun` was rehearsed only with stand-ins for sudo and systemd, not on a real host.
-- Changing the phase schedule does not reject duplicate, inverted or overlapping windows (Python returns 422) and does not move the window of an open swap round. Editing the event does not check that the song pool is complete while submissions are open.
+- The global draw does not check that the song pool is complete, returns 409 for a partial allocation that Python repairs, and does not run automatically when the schedule has no guess phase (Python then runs it until the last scheduled phase ends).
 - Webhook fingerprints, signatures and cover URLs equal the ones Python creates, so switching runtimes does not announce charts again. Callback checks are stricter than Python: carrier-grade NAT addresses (`100.64.0.0/10`) are refused too.
 - Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.

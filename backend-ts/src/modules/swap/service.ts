@@ -19,13 +19,25 @@ function stage2Window(db: Database, eventId: number): [string, string] {
   return [starts, ends];
 }
 
+/** Keep the window of the open round equal to the scheduled swap phases. Returns whether it moved. */
+export function moveOpenSwapWindow(db: Database, eventId: number): boolean {
+  const round = db.query("SELECT id FROM swap_rounds WHERE event_id = ? AND round_kind = 'continuous' AND status = 'open'").get(eventId) as { id: number } | null;
+  if (!round || !db.query("SELECT id FROM event_phases WHERE event_id = ? AND phase = 'submission_2'").get(eventId)) return false;
+  const [start, end] = stage2Window(db, eventId);
+  return (
+    db
+      .query("UPDATE swap_rounds SET starts_at = ?1, roll_ends_at = ?2, updated_at = ?3 WHERE id = ?4 AND (starts_at IS NOT ?1 OR roll_ends_at IS NOT ?2)")
+      .run(start, end, utcNowSqlite(), round.id).changes > 0
+  );
+}
+
 export function ensureContinuousRound(db: Database, eventId: number) {
   const existing = db
     .query("SELECT * FROM swap_rounds WHERE event_id = ? AND round_kind = 'continuous' ORDER BY round_number DESC, id DESC LIMIT 1")
     .get(eventId) as Record<string, unknown> | null;
   const [start, end] = stage2Window(db, eventId);
   if (existing && existing.status === "open") {
-    db.query("UPDATE swap_rounds SET starts_at = ?, roll_ends_at = ?, updated_at = ? WHERE id = ?").run(start, end, utcNowSqlite(), existing.id);
+    moveOpenSwapWindow(db, eventId);
     return db.query("SELECT * FROM swap_rounds WHERE id = ?").get(existing.id as number) as Record<string, unknown>;
   }
   const maxRound = (db.query("SELECT MAX(round_number) AS n FROM swap_rounds WHERE event_id = ?").get(eventId) as { n: number | null }).n ?? 0;

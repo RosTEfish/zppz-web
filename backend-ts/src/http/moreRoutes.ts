@@ -7,7 +7,7 @@ import { optionalUser, requireUser } from "../core/session.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { getSettings } from "../core/config.ts";
 import { getDb, getRow, transaction, type Row } from "../db/client.ts";
-import { getPhaseStatus } from "../modules/events/phasePolicy.ts";
+import { metricsText } from "../modules/observability/contestSignals.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { enforceSongAllowed } from "../modules/banlist/service.ts";
 import { enqueueResourceRebuild, listVisibleJobs, serializeProcessingJob } from "../modules/submissions/processing.ts";
@@ -67,39 +67,6 @@ function findHeader(headers: string[], names: string[], required = true): string
   }
   if (required) throw new ApiError(400, `CSV 缺少字段：${names[0]}`);
   return null;
-}
-
-function metricsText(db: ReturnType<typeof getDb>): string {
-  const jobs = { queued: 0, processing: 0, failed: 0 };
-  for (const row of db.query("SELECT status, COUNT(*) AS n FROM submission_processing_jobs WHERE superseded_at IS NULL GROUP BY status").all() as Array<{ status: string; n: number }>) {
-    if (row.status in jobs) jobs[row.status as keyof typeof jobs] = row.n;
-  }
-  const deliveries = { pending: 0, retrying: 0, delivering: 0, failed: 0 };
-  for (const row of db.query("SELECT status, COUNT(*) AS n FROM webhook_deliveries GROUP BY status").all() as Array<{ status: string; n: number }>) {
-    if (row.status in deliveries) deliveries[row.status as keyof typeof deliveries] = row.n;
-  }
-  const failing = (db.query("SELECT COUNT(*) AS n FROM webhook_endpoints WHERE status = 'failing'").get() as { n: number }).n;
-  const stage = getPhaseStatus(db).active_phase || "none";
-  return [
-    "# HELP zppz_submission_jobs Submission processing jobs still needing attention.",
-    "# TYPE zppz_submission_jobs gauge",
-    `zppz_submission_jobs{status="queued"} ${jobs.queued}`,
-    `zppz_submission_jobs{status="processing"} ${jobs.processing}`,
-    `zppz_submission_jobs{status="failed"} ${jobs.failed}`,
-    "# HELP zppz_webhook_deliveries Webhook delivery backlog and terminal failures.",
-    "# TYPE zppz_webhook_deliveries gauge",
-    `zppz_webhook_deliveries{status="pending"} ${deliveries.pending}`,
-    `zppz_webhook_deliveries{status="retrying"} ${deliveries.retrying}`,
-    `zppz_webhook_deliveries{status="delivering"} ${deliveries.delivering}`,
-    `zppz_webhook_deliveries{status="failed"} ${deliveries.failed}`,
-    "# HELP zppz_webhook_endpoints_failing Webhook endpoints currently failing.",
-    "# TYPE zppz_webhook_endpoints_failing gauge",
-    `zppz_webhook_endpoints_failing ${failing}`,
-    "# HELP zppz_contest_stage Current contest stage.",
-    "# TYPE zppz_contest_stage gauge",
-    `zppz_contest_stage{stage="${stage}"} 1`,
-    "",
-  ].join("\n");
 }
 
 function requestOrigin(request: Request): string {

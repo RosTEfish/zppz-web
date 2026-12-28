@@ -11,7 +11,8 @@ import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { phaseSchedule } from "./helpers.ts";
 import { getSettings } from "../core/config.ts";
 import { allRows, getDb, getRow, transaction, type Row } from "../db/client.ts";
-import { can, getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
+import { can, getPhaseStatus } from "../modules/events/phasePolicy.ts";
+import { updatePhaseSchedule } from "../modules/events/schedule.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { checkSong, createBanImport, enforceQueryRateLimit, enforceSongAllowed, normalizeText, publishBanImport, searchBanEntries, serializeImport, serializePreview } from "../modules/banlist/service.ts";
 import { drawForUser, ensureGlobalDraw, getDrawResults, runDraw } from "../modules/draw/service.ts";
@@ -47,6 +48,8 @@ import { chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownloa
 const idParam = t.Object({ id: t.Numeric() });
 const chartIdParam = t.Object({ chart_id: t.Numeric() });
 const intentParam = t.Object({ intent_id: t.String() });
+// t.UnionEnum would fill in its first value when the field is missing.
+const phaseName = t.Union([t.Literal("registration"), t.Literal("submission_1"), t.Literal("submission_2"), t.Literal("submission_buffer"), t.Literal("guess")]);
 const jobParam = t.Object({ job_id: t.String() });
 
 function gone(): never {
@@ -962,7 +965,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const name = String(body.name ?? "").trim();
       const slug = String(body.slug ?? "").trim().toLowerCase();
       if (!name) throw new ApiError(400, "请输入新届名称");
-      if (!/^[a-z0-9-]+$/.test(slug)) throw new ApiError(400, "slug 只能包含小写字母、数字与连字符");
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new ApiError(400, "slug 只能包含小写字母、数字与连字符");
       if (db.query("SELECT id FROM events WHERE slug = ?").get(slug)) throw new ApiError(409, "该 slug 已被使用");
       const { archivedId, currentId, purged } = transaction(db, () => {
         const archivedId = currentEventId(db);
@@ -995,33 +998,14 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, body }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
-      const eventId = currentEventId(db);
-      const phases = Array.isArray(body.phases) ? body.phases : [];
-      transaction(db, () => {
-        const previousPhases = (db.query("SELECT COUNT(*) AS n FROM event_phases WHERE event_id = ?").get(eventId) as { n: number }).n;
-        db.query("DELETE FROM event_phases WHERE event_id = ?").run(eventId);
-        const now = utcNowSqlite();
-        for (const phase of phases) {
-          if (!PHASES.includes(String(phase.phase) as (typeof PHASES)[number])) continue;
-          db.query("INSERT INTO event_phases (event_id, phase, starts_at, ends_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)").run(
-            eventId,
-            phase.phase,
-            String(phase.starts_at).replace("T", " ").replace("Z", ""),
-            String(phase.ends_at).replace("T", " ").replace("Z", ""),
-            now,
-            now,
-          );
-        }
-        db.query("UPDATE event_settings SET phase_mode=?, manual_phase=?, updated_at=? WHERE event_id=?").run(String(body.phase_mode ?? "auto"), body.phase_mode === "manual" ? body.manual_phase : null, now, eventId);
-        recordSources(db, "contest.updated", previousPhases || phases.length ? ["EventPhase", "EventSetting"] : ["EventSetting"]);
-      });
+      updatePhaseSchedule(db, currentEventId(db), body);
       return phaseSchedule(db);
     },
     {
       body: t.Object({
-        phases: t.Array(t.Object({ phase: t.String(), starts_at: t.String(), ends_at: t.String() })),
-        phase_mode: t.Optional(t.String()),
-        manual_phase: t.Optional(t.Union([t.String(), t.Null()])),
+        phases: t.Array(t.Object({ phase: phaseName, starts_at: t.String(), ends_at: t.String() })),
+        phase_mode: t.Optional(t.Union([t.Literal("auto"), t.Literal("manual")])),
+        manual_phase: t.Optional(t.Union([phaseName, t.Null()])),
       }),
     },
   )

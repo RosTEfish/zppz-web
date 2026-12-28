@@ -40,6 +40,9 @@ import {
   recordRegistration,
   registrationRetryAfter,
 } from "../modules/auth/rateLimit.ts";
+import { recordResponse } from "../modules/observability/contestSignals.ts";
+import { reportRequestError } from "../modules/observability/errorTracking.ts";
+import { assertSongPoolComplete } from "../modules/draw/service.ts";
 import { can, getPhaseStatus, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { remainingRoutes } from "./remainingRoutes.ts";
@@ -225,6 +228,9 @@ function corsPreflight(request: Request, origins: string[]): Response | null {
   return new Response(`Disallowed CORS ${failures.join(", ")}`, { status: 400, headers });
 }
 
+const requestStarts = new WeakMap<Request, number>();
+const reportedRequests = new WeakSet<Request>();
+
 export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
   const settings = getSettings();
   if (!options.skipSchemaCheck) {
@@ -234,7 +240,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
   }
 
   const app = new Elysia()
-    .onError(async ({ error, code, set, request }) => {
+    .onError(async ({ error, code, set, request, route }) => {
       const fail = (status: number, detail: unknown, extra?: Record<string, string>) => {
         set.status = status;
         const headers = new Headers({ "content-type": "application/json", ...extra });
@@ -256,6 +262,10 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         if (pathHasKnownRoute(new URL(request.url).pathname)) return methodNotAllowed(request, settings.corsOrigins);
         return fail(404, "Not found");
       }
+      const name = route || new URL(request.url).pathname;
+      console.error(`Unhandled error in ${request.method} ${name}`, error);
+      reportRequestError(request, name, { error });
+      reportedRequests.add(request);
       return fail(500, "Internal Server Error");
     })
     .mapResponse(({ response, set }) => {
@@ -327,7 +337,20 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       headers.set("vary", vary && !vary.includes("Accept-Encoding") ? `${vary}, Accept-Encoding` : vary || "Accept-Encoding");
       return finish(new Response(gz, { status: current instanceof Response ? current.status : Number(set.status ?? 200), headers }));
     })
+    .onAfterResponse(({ request, route, responseValue, set }) => {
+      const path = new URL(request.url).pathname;
+      const name = route || path;
+      const status = responseValue instanceof Response ? responseValue.status : Number(set.status ?? 200);
+      recordResponse(path, status);
+      if (status >= 500 && !reportedRequests.has(request)) reportRequestError(request, name, { status });
+      const duration = performance.now() - (requestStarts.get(request) ?? Infinity);
+      // An event stream stays open for as long as the page.
+      if (duration >= settings.slowRequestMs && path !== "/api/v1/events") {
+        console.warn(`WARNING slow_request method=${request.method} route=${name} status=${status} duration_ms=${duration.toFixed(1)}`);
+      }
+    })
     .onRequest(async ({ request, set }) => {
+      requestStarts.set(request, performance.now());
       const contentType = request.headers.get("content-type") ?? "";
       if (contentType.includes("application/json")) {
         try {
@@ -510,6 +533,9 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       requireRoles(requireUser(db, request), ["admin"]);
       const eventId = currentEventId(db);
       transaction(db, () => {
+        if (can(getPhaseStatus(db), "submission")) {
+          assertSongPoolComplete(db, eventId, { participant: body.participant_song_limit, audience: body.audience_song_limit });
+        }
         db.query("UPDATE events SET name = ?, updated_at = ? WHERE id = ?").run(body.name, utcNowSqlite(), eventId);
         db.query(
           `UPDATE event_settings SET participant_song_limit=?, audience_song_limit=?, draw_songs_per_participant=?, true_love_vote_limit_below_14=?, true_love_vote_limit_at_least_14=?, funny_vote_limit=?, announcement_text=?, updated_at=? WHERE event_id=?`,

@@ -32,12 +32,6 @@ export function enforceQueryRateLimit(userId: number, now = Date.now() / 1000): 
   recentQueries.set(userId, kept);
 }
 
-function cellText(value: unknown): string {
-  if (value == null) return "";
-  if (typeof value === "object" && value && "text" in value) return String((value as { text: unknown }).text ?? "").trim();
-  return String(value).trim();
-}
-
 export async function parseBanWorkbook(raw: Buffer): Promise<{ entries: Array<{ roundLabel: string; songName: string; artist: string; remark: string; rowNumber: number }>; issues: string[] }> {
   if (!raw.length) throw new Error("Ban 曲 Excel 文件为空");
   const workbook = new ExcelJS.Workbook();
@@ -50,8 +44,8 @@ export async function parseBanWorkbook(raw: Buffer): Promise<{ entries: Array<{ 
   if (!sheet) throw new Error("无法读取 Ban 曲 Excel 文件，请上传有效的 .xlsx 文件");
   const rows: string[][] = [];
   sheet.eachRow({ includeEmpty: true }, (row) => {
-    const values = Array.isArray(row.values) ? row.values.slice(1) : [];
-    rows.push(values.map(cellText));
+    // `text` also reads rich text, links and formula results.
+    rows.push(Array.from({ length: row.cellCount }, (_, index) => row.getCell(index + 1).text.trim()));
   });
   if (rows.length < 2) throw new Error("Excel 中未找到有效的 Ban 曲区块，请确认第 1 行为赛事名称，第 2 行为曲名、作者、备注");
   const roundRow = rows[0]!;
@@ -107,10 +101,22 @@ export async function createBanImport(db: Database, fileName: string, raw: Buffe
       "INSERT INTO ban_imports (file_name, file_sha256, parser_version, status, entry_count, issue_count, preview_json, uploaded_by_id, created_at, updated_at) VALUES (?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?)",
     ).run(fileName.slice(0, 255) || "banlist.xlsx", digest, BAN_PARSER_VERSION, entries.length, issues.length, JSON.stringify({ issues }), uploadedById, now, now);
     const record = db.query("SELECT * FROM ban_imports WHERE file_sha256 = ? ORDER BY id DESC LIMIT 1").get(digest) as Record<string, unknown>;
+    // The same workbook read by a newer parser keeps the aliases administrators confirmed.
+    const previous = db.query("SELECT id FROM ban_imports WHERE file_sha256 = ? AND id != ? ORDER BY parser_version DESC, id DESC LIMIT 1").get(digest, Number(record.id)) as { id: number } | null;
     for (const item of entries) {
       db.query(
         "INSERT INTO ban_entries (import_id, round_label, song_name, artist, remark, normalized_song_name, normalized_artist, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ).run(Number(record.id), item.roundLabel, item.songName, item.artist, item.remark, normalizeText(item.songName), normalizeText(item.artist), now, now);
+    }
+    if (previous) {
+      db.query(
+        `INSERT OR IGNORE INTO ban_aliases (entry_id, song_name, artist, normalized_song_name, normalized_artist, source, confirmed_by_id, confirmed_at, created_at, updated_at)
+         SELECT target.id, alias.song_name, alias.artist, alias.normalized_song_name, alias.normalized_artist, alias.source, alias.confirmed_by_id, alias.confirmed_at, ?1, ?1
+         FROM ban_aliases AS alias
+         JOIN ban_entries AS source ON source.id = alias.entry_id AND source.import_id = ?2
+         JOIN ban_entries AS target ON target.import_id = ?3 AND target.round_label = source.round_label
+           AND target.normalized_song_name = source.normalized_song_name AND target.normalized_artist = source.normalized_artist`,
+      ).run(now, previous.id, Number(record.id));
     }
     if (autoPublish) publishBanImport(db, Number(record.id));
     return db.query("SELECT * FROM ban_imports WHERE id = ?").get(record.id as number) as Record<string, unknown>;

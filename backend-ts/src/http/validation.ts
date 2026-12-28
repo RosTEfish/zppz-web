@@ -31,8 +31,15 @@ function schemaRecord(schema: unknown): Record<string, unknown> {
   return schema && typeof schema === "object" ? (schema as Record<string, unknown>) : {};
 }
 
+function literalValues(spec: Record<string, unknown>): string[] {
+  if (typeof spec.const === "string") return [spec.const];
+  return Array.isArray(spec.anyOf) ? spec.anyOf.flatMap((option) => literalValues(schemaRecord(option))) : [];
+}
+
 function fastapiIssue(schema: unknown, value: unknown, fallback: string): { type: string; msg: string } {
   const spec = schemaRecord(schema);
+  const literals = literalValues(spec);
+  if (literals.length) return { type: "literal_error", msg: `Input should be one of: ${literals.join(", ")}` };
   if (spec.type === "string" || fallback === "Expected string") {
     if (typeof value !== "string") return { type: "string_type", msg: "Input should be a valid string" };
     if (typeof spec.minLength === "number" && value.length < spec.minLength) {

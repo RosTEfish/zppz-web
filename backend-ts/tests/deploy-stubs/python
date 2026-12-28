@@ -18,6 +18,10 @@ case "$*" in
     wait
     ;;
   "-m uvicorn app.main:app "*)
+    if grep -q "cannot start" app/main.py; then
+      cat app/main.py >&2
+      exit 1
+    fi
     exec python3 -c '
 import http.server, sys
 class Health(http.server.BaseHTTPRequestHandler):

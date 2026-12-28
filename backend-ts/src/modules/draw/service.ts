@@ -1,8 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { ApiError } from "../../core/errors.ts";
-import { SONG_POOL_IDENTITIES } from "../../core/roles.ts";
 import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
-import { can, getPhaseStatus } from "../events/phasePolicy.ts";
+import { getPhaseStatus } from "../events/phasePolicy.ts";
 import { recordSources } from "../realtime/outbox.ts";
 import { transaction } from "../../db/client.ts";
 import { currentEventId } from "../../http/helpers.ts";
@@ -160,19 +159,22 @@ export function drawForUser(): never {
   throw new ApiError(410, "个人抽取已取消，请等待全局分配");
 }
 
-export function assertSongPoolComplete(db: Database): void {
-  const eventId = currentEventId(db);
-  const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(eventId) as Record<string, number>;
-  const users = db.query("SELECT id, identity FROM users WHERE is_active = 1 AND identity IN ('participant', 'audience')").all() as Array<{
-    id: number;
-    identity: string;
-  }>;
-  for (const user of users) {
-    const limit = user.identity === "participant" ? settings.participant_song_limit : settings.audience_song_limit;
-    const count = (db.query("SELECT COUNT(*) AS n FROM songs WHERE event_id = ? AND submitted_by_id = ?").get(eventId, user.id) as { n: number }).n;
-    if (count < Number(limit)) throw new ApiError(409, "曲池尚未收齐，无法分配");
-  }
+/** Reject when an active account has submitted fewer songs than its limit. */
+export function assertSongPoolComplete(db: Database, eventId: number, limits: { participant: number; audience: number }): void {
+  const incomplete = db
+    .query(
+      `SELECT * FROM (
+         SELECT user_code AS code,
+           (SELECT COUNT(*) FROM songs WHERE songs.event_id = ? AND songs.submitted_by_id = users.id) AS count,
+           CASE identity WHEN 'participant' THEN ? ELSE ? END AS required
+         FROM users WHERE is_active = 1 AND identity IN ('participant', 'audience')
+       ) WHERE count < required ORDER BY code`,
+    )
+    .all(eventId, limits.participant, limits.audience) as Array<{ code: string; count: number; required: number }>;
+  if (!incomplete.length) return;
+  const preview = incomplete
+    .slice(0, 10)
+    .map((user) => `${user.code}（${user.count}/${user.required}）`)
+    .join("、");
+  throw new ApiError(409, `以下账号尚未投满曲池：${preview}${incomplete.length > 10 ? ` 等 ${incomplete.length} 人` : ""}`);
 }
-
-void SONG_POOL_IDENTITIES;
-void can;

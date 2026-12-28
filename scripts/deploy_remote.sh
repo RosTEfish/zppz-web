@@ -57,12 +57,22 @@ worker_service_file="$SYSTEMD_UNIT_DIR/$WORKER_SERVICE_NAME.service"
 worker_unit_preexisting=0
 worker_unit_created=0
 worker_service_mode="combined"
-# A unit that is neither enabled nor running is left over from a rolled-back
-# deployment. The web service runs the workers in that case.
-if systemctl cat "$WORKER_SERVICE_NAME" >/dev/null 2>&1 \
-  && { systemctl is-enabled --quiet "$WORKER_SERVICE_NAME" 2>/dev/null || systemctl is-active --quiet "$WORKER_SERVICE_NAME"; }; then
+# Deploying Bun, or replacing an installed Bun release. Until then every step
+# below, including the rollback, is the one Python deployments always had.
+bun_involved=0
+if [ "$BACKEND_RUNTIME" = "bun" ] || grep -qs '^WorkingDirectory=.*/backend-ts$' "$service_file" "$worker_service_file"; then
+  bun_involved=1
+fi
+if systemctl cat "$WORKER_SERVICE_NAME" >/dev/null 2>&1; then
   worker_unit_preexisting=1
   worker_service_mode="separate"
+fi
+# A unit that is neither enabled nor running is left over from a rolled-back
+# deployment. The web service runs the workers in that case.
+if [ "$bun_involved" -eq 1 ] && [ "$worker_unit_preexisting" -eq 1 ] \
+  && ! systemctl is-enabled --quiet "$WORKER_SERVICE_NAME" 2>/dev/null && ! systemctl is-active --quiet "$WORKER_SERVICE_NAME"; then
+  worker_unit_preexisting=0
+  worker_service_mode="combined"
 fi
 
 if [[ "$app_dir" != /* || "$app_dir" == "/" ]]; then
@@ -307,20 +317,22 @@ rollback_on_exit() {
         cp "$rollback_env" "$env_file"
         chmod 600 "$env_file"
       fi
-      if [ "$worker_unit_created" -eq 1 ]; then
+      if [ "$bun_involved" -eq 1 ] && [ "$worker_unit_created" -eq 1 ]; then
         # The previous web service starts its own workers, so stop this one first.
         sudo -n systemctl disable --now "$WORKER_SERVICE_NAME" >/dev/null 2>&1 || true
-      fi
-      if [ -f "$rollback_service_unit" ]; then
-        install_unit_file "$rollback_service_unit" "$service_file"
       fi
       if [ -f "$rollback_worker_unit" ]; then
         install_unit_file "$rollback_worker_unit" "$worker_service_file"
       fi
-      sudo -n systemctl daemon-reload
+      if [ -f "$rollback_service_unit" ]; then
+        install_unit_file "$rollback_service_unit" "$service_file"
+        sudo -n systemctl daemon-reload
+      fi
       sudo -n systemctl restart "$SERVICE_NAME"
       if [ "$worker_unit_preexisting" -eq 1 ]; then
         sudo -n systemctl restart "$WORKER_SERVICE_NAME"
+      elif [ "$bun_involved" -eq 0 ] && [ "$worker_unit_created" -eq 1 ]; then
+        sudo -n systemctl disable --now "$WORKER_SERVICE_NAME" >/dev/null 2>&1 || true
       fi
       if ! systemctl is-active --quiet "$SERVICE_NAME"; then
         echo "The previous release could not be restarted automatically." >&2
@@ -364,7 +376,7 @@ chmod 755 "$app_dir" "$app_dir/static"
 if [ -f "$service_file" ]; then
   cp "$service_file" "$rollback_service_unit"
 fi
-if [ "$worker_unit_preexisting" -eq 1 ] && [ -f "$worker_service_file" ]; then
+if [ "$bun_involved" -eq 1 ] && [ "$worker_unit_preexisting" -eq 1 ] && [ -f "$worker_service_file" ]; then
   cp "$worker_service_file" "$rollback_worker_unit"
 fi
 
@@ -413,13 +425,10 @@ case "$SERVER_PIP_INDEX_URL" in
     ;;
 esac
 
-case "$SERVER_NPM_REGISTRY_URL" in
-  https://*) ;;
-  *)
-    echo "SERVER_NPM_REGISTRY_URL must be an HTTPS URL." >&2
-    exit 1
-    ;;
-esac
+if [ "$BACKEND_RUNTIME" = "bun" ] && [[ "$SERVER_NPM_REGISTRY_URL" != https://* ]]; then
+  echo "SERVER_NPM_REGISTRY_URL must be an HTTPS URL." >&2
+  exit 1
+fi
 
 merge_env_file="$(mktemp "$deploy_state_dir/.env.merge.XXXXXX")"
 chmod 600 "$merge_env_file"
@@ -669,7 +678,8 @@ if [ "$BACKEND_RUNTIME" = "bun" ]; then
   worker_exec="/usr/bin/env $bun_bin src/workers/supervisor.ts"
   submission_worker_pattern="$bun_bin src/workers/submissionWorker\.ts$"
   webhook_worker_pattern="$bun_bin src/workers/webhookWorker\.ts$"
-  runtime_environment="Environment=ZPPZ_BUN_BIN=$bun_bin"
+  runtime_environment="Environment=BACKEND_RUNTIME=bun
+Environment=ZPPZ_BUN_BIN=$bun_bin"
 else
   "$venv_dir/bin/python" -m uvicorn --version
   service_workdir="$app_dir/backend"
@@ -775,7 +785,6 @@ WorkingDirectory=$service_workdir
 EnvironmentFile=-$env_file
 Environment=PORT=$APP_PORT
 Environment=DATA_DIR=$app_dir/data
-Environment=BACKEND_RUNTIME=$BACKEND_RUNTIME
 $runtime_environment
 Environment=ZPPZ_APP_PORT=$APP_PORT
 Environment=ZPPZ_WEB_CONCURRENCY=$WEB_CONCURRENCY
