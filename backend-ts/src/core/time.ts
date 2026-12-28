@@ -100,3 +100,7 @@ export function isExpired(expiresAt: string, now = new Date()): boolean {
   const parsed = parseSqliteUtc(expiresAt);
   return !parsed || parsed.getTime() < now.getTime();
 }
+
+export function addSecondsSqlite(seconds: number, from = new Date()): string {
+  return formatSqliteUtc(new Date(from.getTime() + seconds * 1000));
+}

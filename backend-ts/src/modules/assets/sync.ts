@@ -1,5 +1,5 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import sharp, { type Sharp } from "sharp";
 import { getSettings, repoRoot } from "../../core/config.ts";
 
@@ -73,13 +73,43 @@ export async function syncBundledAssets(): Promise<void> {
   }
 }
 
+const COVER_PREFIX = "/api/v1/assets/guess-covers/";
+const MAX_THUMBNAIL_INPUT_PIXELS = 89_478_485;
+
+export function coverThumbnailPath(coverFile: string): string {
+  return join(dirname(coverFile), `${basename(coverFile, extname(coverFile))}.thumb.webp`);
+}
+
 export async function ensureCoverThumbnail(coverFile: string): Promise<string | null> {
-  const thumb = coverFile.replace(/(\.[^.]+)$/, ".thumb.webp");
-  if (existsSync(thumb)) return thumb;
+  if (!existsSync(coverFile)) return null;
+  const thumb = coverThumbnailPath(coverFile);
+  if (existsSync(thumb) && statSync(thumb).mtimeMs >= statSync(coverFile).mtimeMs) return thumb;
+  const temporary = join(dirname(coverFile), `.${crypto.randomUUID()}.tmp`);
   try {
-    await sharp(coverFile).resize(640, 640, { fit: "inside", withoutEnlargement: true }).webp({ quality: 80 }).toFile(thumb);
+    await sharp(coverFile, { limitInputPixels: MAX_THUMBNAIL_INPUT_PIXELS })
+      .toColourspace("srgb")
+      .removeAlpha()
+      .resize(640, 640, { fit: "inside", withoutEnlargement: true, kernel: "lanczos3" })
+      .webp({ quality: 80, effort: 4 })
+      .toFile(temporary);
+    renameSync(temporary, thumb);
     return thumb;
   } catch {
     return null;
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+export function deleteCoverPaths(coverPaths: Iterable<string>): void {
+  for (const coverPath of coverPaths) {
+    if (!coverPath.startsWith(COVER_PREFIX)) continue;
+    const file = join(getSettings().assetsDir, "guess-covers", basename(coverPath.slice(COVER_PREFIX.length)));
+    try {
+      rmSync(file, { force: true });
+      rmSync(coverThumbnailPath(file), { force: true });
+    } catch {
+      // Cleanup is best-effort.
+    }
   }
 }

@@ -1,5 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import {
   CopyObjectCommand,
   DeleteObjectCommand,
@@ -24,6 +25,7 @@ export type ObjectStore = {
   copy(sourceKey: string, targetKey: string, contentType: string, contentDispositionHeader?: string | null): Promise<void>;
   putBytes(key: string, data: Uint8Array | Buffer | string, contentType: string): Promise<void>;
   getBytes(key: string): Promise<Buffer>;
+  openStream(key: string): Promise<ReadableStream<Uint8Array>>;
   listKeys(prefix: string): Promise<string[]>;
   delete(key: string): Promise<void>;
   downloadTo(key: string, target: string): Promise<void>;
@@ -71,6 +73,11 @@ class LocalObjectStore implements ObjectStore {
 
   async getBytes(key: string): Promise<Buffer> {
     return readFileSync(this.pathFor(key));
+  }
+
+  async openStream(key: string): Promise<ReadableStream<Uint8Array>> {
+    await this.head(key);
+    return Bun.file(this.pathFor(key)).stream();
   }
 
   async listKeys(prefix: string): Promise<string[]> {
@@ -136,6 +143,11 @@ class R2ObjectStore implements ObjectStore {
       region: "auto",
       endpoint: settings.r2Endpoint,
       credentials: { accessKeyId: settings.r2AccessKeyId, secretAccessKey: settings.r2SecretAccessKey },
+      // Presigned browser uploads must not carry an SDK-computed empty-body checksum.
+      requestChecksumCalculation: "WHEN_REQUIRED",
+      responseChecksumValidation: "WHEN_REQUIRED",
+      maxAttempts: 3,
+      requestHandler: { connectionTimeout: 10_000, requestTimeout: 120_000 },
     });
   }
 
@@ -153,7 +165,8 @@ class R2ObjectStore implements ObjectStore {
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
-        Body: readFileSync(path),
+        Body: Bun.file(path),
+        ContentLength: statSync(path).size,
         ContentType: contentType,
         ContentDisposition: contentDispositionHeader ?? undefined,
       }),
@@ -165,7 +178,7 @@ class R2ObjectStore implements ObjectStore {
       new CopyObjectCommand({
         Bucket: this.bucket,
         Key: targetKey,
-        CopySource: `${this.bucket}/${sourceKey}`,
+        CopySource: `${this.bucket}/${sourceKey.split("/").map(encodeURIComponent).join("/")}`,
         MetadataDirective: "REPLACE",
         ContentType: contentType,
         ContentDisposition: contentDispositionHeader ?? undefined,
@@ -181,6 +194,12 @@ class R2ObjectStore implements ObjectStore {
     const response = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     const bytes = await response.Body?.transformToByteArray();
     return Buffer.from(bytes ?? []);
+  }
+
+  async openStream(key: string): Promise<ReadableStream<Uint8Array>> {
+    const response = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    if (!response.Body) throw new Error(`empty R2 response for ${key}`);
+    return response.Body.transformToWebStream() as ReadableStream<Uint8Array>;
   }
 
   async listKeys(prefix: string): Promise<string[]> {
@@ -204,7 +223,7 @@ class R2ObjectStore implements ObjectStore {
 
   async downloadTo(key: string, target: string): Promise<void> {
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, await this.getBytes(key));
+    await Bun.write(target, new Response(await this.openStream(key)));
   }
 
   async createUploadUrl(_intentId: string, contentType: string, objectKey?: string | null): Promise<string> {
@@ -212,7 +231,7 @@ class R2ObjectStore implements ObjectStore {
     return getSignedUrl(
       this.client,
       new PutObjectCommand({ Bucket: this.bucket, Key: objectKey, ContentType: contentType }),
-      { expiresIn: getSettings().r2UploadUrlTtlSeconds },
+      { expiresIn: getSettings().r2UploadUrlTtlSeconds, signableHeaders: new Set(["content-type"]) },
     );
   }
 
@@ -260,27 +279,29 @@ export function resetObjectStore(): void {
   cached = null;
 }
 
+export function setObjectStore(store: ObjectStore | null): void {
+  cached = store;
+}
+
 export function getObjectStore(): ObjectStore {
   if (cached) return cached;
-  cached = getSettings().objectStorageBackend === "r2" ? new R2ObjectStore() : new LocalObjectStore();
+  const backend = getSettings().objectStorageBackend;
+  if (backend !== "r2" && backend !== "local") throw new Error(`unsupported OBJECT_STORAGE_BACKEND: ${backend}`);
+  cached = backend === "r2" ? new R2ObjectStore() : new LocalObjectStore();
   return cached;
 }
 
 export async function materializedObject(key: string, suffix = ""): Promise<{ path: string; cleanup: () => void }> {
   const store = getObjectStore();
   if (store.backend === "local") return { path: store.pathFor(key), cleanup: () => undefined };
-  const dir = resolve(getSettings().dataDir, "tmp", crypto.randomUUID());
-  mkdirSync(dir, { recursive: true });
-  const path = resolve(dir, `object${suffix}`);
-  await store.downloadTo(key, path);
-  return {
-    path,
-    cleanup: () => {
-      try {
-        unlinkSync(path);
-      } catch {
-        // ignore
-      }
-    },
-  };
+  const dir = mkdtempSync(join(tmpdir(), "zppz-object-"));
+  const path = join(dir, `object${suffix}`);
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    await store.downloadTo(key, path);
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+  return { path, cleanup };
 }

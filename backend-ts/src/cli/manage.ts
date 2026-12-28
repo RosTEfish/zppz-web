@@ -4,7 +4,7 @@ import { ensureRoles, loadUserByCode, setUserRoles } from "../core/session.ts";
 import { utcNowSqlite } from "../core/time.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
 import { getSettings, validatePreview } from "../core/config.ts";
-import { manifestPayload } from "../modules/preview/service.ts";
+import { checkPreviewAssets, manifestPayload } from "../modules/preview/service.ts";
 import { migrateExtractedCharts } from "../modules/storage/chartMigration.ts";
 
 const [command, ...argv] = process.argv.slice(2);
@@ -67,8 +67,9 @@ if (command === "set-owner") {
     console.log("preview configuration passed; no ready manifest exists yet");
     process.exit(0);
   }
-  const payload = manifestPayload(db, bundle, "http://127.0.0.1");
+  const payload = await manifestPayload(db, bundle, "http://127.0.0.1");
   if (!payload.assets) throw new Error("ready preview bundle did not produce assets");
+  await checkPreviewAssets(payload.assets as Record<string, unknown>);
   console.log(`preview manifest check passed (${payload.source_version})`);
 } else if (command === "worker-check") {
   const pending = getDb().query("SELECT id FROM submission_processing_jobs WHERE status IN ('queued','processing') LIMIT 1").get();

@@ -1,11 +1,28 @@
-import { basename } from "node:path";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, extname, join } from "node:path";
+import type { Database } from "bun:sqlite";
 import { formatNaiveJson } from "../core/time.ts";
 import { getSettings } from "../core/config.ts";
 import { ApiError } from "../core/errors.ts";
-import { getDb } from "../db/client.ts";
+import { getDb, getRow, type Row } from "../db/client.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { buildStreamingZip, safeDownloadName, zipResponse, type ZipEntry } from "../modules/storage/downloads.ts";
-import { buildChartZip, isExtractedStorage, needsGeneratedOriginalZip, zipDownloadName } from "../modules/storage/chartStorage.ts";
+import {
+  fileDownloadResponse,
+  MAX_BATCH_FILES,
+  MAX_BATCH_SOURCE_BYTES,
+  prepareStreamingZip,
+  redirectDownload,
+  safeDownloadName,
+  type BatchZipEntry,
+  type PreparedZip,
+} from "../modules/storage/downloads.ts";
+import { chartZipResponse, chartZipSize, extractedSourceSize, isExtractedStorage, needsGeneratedOriginalZip, writeChartZip, zipDownloadName } from "../modules/storage/chartStorage.ts";
+
+type Style = "public" | "original";
+const MISSING: Record<Style, string> = { public: "该谱面没有可下载的投稿文件", original: "该谱面没有可下载的原始文件" };
+const AREA: Record<Style, string> = { public: "guess-game", original: "guess-archive" };
+const BATCH_NAME: Record<Style, string> = { public: "guess-charts.zip", original: "archive-charts.zip" };
 
 export function loveBucket(level: string, override?: unknown): "below_14" | "at_least_14" {
   if (override === "below_14" || override === "at_least_14") return override;
@@ -125,206 +142,254 @@ export function chartDownloadName(chart: Record<string, unknown>, fileName: stri
   );
 }
 
-function extractedGuessSource(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): { storagePath: string; fileName: string } | null {
-  const sourceId = chart.source_submission_id == null ? null : Number(chart.source_submission_id);
-  const sourceType = String(chart.source_submission_type ?? "");
-  if (sourceId != null && ["normal", "j", "exhibition"].includes(sourceType)) {
-    const submission = db.query("SELECT event_id, storage_path, file_name FROM submissions WHERE id = ?").get(sourceId) as
-      | { event_id: number; storage_path: string | null; file_name: string }
-      | null;
-    if (submission && Number(submission.event_id) === Number(chart.event_id) && isExtractedStorage(submission.storage_path)) {
-      return { storagePath: String(submission.storage_path), fileName: String(submission.file_name || "chart.zip") };
-    }
+type ChartSource = { storagePath: string; fileName: string; sourceKey: string; generated: boolean; size: number };
+
+function chartSourceRow(db: Database, chart: Row): { kind: "submission" | "admin"; row: Row } | null {
+  if (chart.source_submission_id == null) return null;
+  const type = String(chart.source_submission_type ?? "");
+  const kind = type === "admin" ? "admin" : ["normal", "j", "exhibition"].includes(type) ? "submission" : null;
+  if (!kind) return null;
+  const table = kind === "admin" ? "admin_guess_archives" : "submissions";
+  const row = getRow(db, `SELECT * FROM ${table} WHERE id = ? AND event_id = ?`, chart.source_submission_id, chart.event_id);
+  return row ? { kind, row } : null;
+}
+
+function generatedSource(db: Database, chart: Row, style: Style): ChartSource | null {
+  const source = chartSourceRow(db, chart);
+  if (!source) return null;
+  const storagePath = String(source.row.storage_path ?? "");
+  const fileName = String(source.row.file_name || "chart.zip");
+  if (style === "public" ? !isExtractedStorage(storagePath) : !needsGeneratedOriginalZip(storagePath, fileName)) return null;
+  return { storagePath, fileName: style === "public" ? "chart-package.zip" : zipDownloadName(fileName), sourceKey: `${source.kind}:${source.row.id}`, generated: true, size: 0 };
+}
+
+async function objectSize(key: string): Promise<number | null> {
+  try {
+    return (await getObjectStore().head(key)).size;
+  } catch {
+    return null;
   }
-  if (sourceId != null && sourceType === "admin") {
-    const archive = db.query("SELECT event_id, storage_path, file_name FROM admin_guess_archives WHERE id = ?").get(sourceId) as
-      | { event_id: number; storage_path: string | null; file_name: string }
-      | null;
-    if (archive && Number(archive.event_id) === Number(chart.event_id) && isExtractedStorage(archive.storage_path)) {
-      return { storagePath: String(archive.storage_path), fileName: String(archive.file_name || "chart.zip") };
-    }
+}
+
+async function legacySource(db: Database, chart: Row, style: Style): Promise<ChartSource | null> {
+  const type = String(chart.source_submission_type ?? "");
+  const source = chartSourceRow(db, chart);
+  let storagePath = "";
+  let fileName = "";
+  let sourceKey = "";
+  if (chart.source_submission_id != null && ["normal", "j", "exhibition"].includes(type)) {
+    if (!source) return null;
+    // Public guess downloads never fall back to the original upload.
+    storagePath = String((style === "public" ? source.row.public_storage_path : source.row.storage_path) ?? "");
+    fileName = style === "public" ? "chart-package.zip" : basename(String(source.row.file_name || "chart.zip"));
+    sourceKey = `submission:${source.row.id}`;
+  } else if (chart.source_submission_id != null && type === "admin" && (source || style === "original")) {
+    if (!source) return null;
+    storagePath = String(source.row.storage_path ?? "");
+    fileName = String(source.row.file_name || "chart.zip");
+    sourceKey = `admin:${source.row.id}`;
+  } else if (chart.storage_path) {
+    storagePath = String(chart.storage_path);
+    fileName = basename(storagePath);
+    sourceKey = `path:${storagePath}`;
   }
-  return null;
+  if (!storagePath) return null;
+  const size = await objectSize(storagePath);
+  return size == null ? null : { storagePath, fileName, sourceKey, generated: false, size };
 }
 
-function extractedArchiveSource(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): { storagePath: string; fileName: string } | null {
-  return extractedGuessSource(db, chart);
+async function storedFileResponse(key: string, fileName: string): Promise<Response> {
+  const store = getObjectStore();
+  const url = await store.createDownloadUrl(key, fileName);
+  if (url) return redirectDownload(url);
+  const path = store.pathFor(key);
+  if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new ApiError(404, "投稿文件不存在");
+  return fileDownloadResponse(path, fileName);
 }
 
-export async function guessChartDownload(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): Promise<Response> {
-  const source = extractedGuessSource(db, chart);
-  if (!source) throw new ApiError(404, "该谱面没有可下载的投稿文件");
-  const bytes = await buildChartZip(source.storagePath, "public");
-  return zipResponse(bytes, chartDownloadName(chart, "chart-package.zip"), "file");
+async function chartDownload(db: Database, chart: Row, style: Style): Promise<Response> {
+  const source = generatedSource(db, chart, style) ?? (await legacySource(db, chart, style));
+  if (!source) throw new ApiError(404, MISSING[style]);
+  const name = chartDownloadName(chart, source.fileName);
+  return source.generated ? chartZipResponse(source.storagePath, name, style) : storedFileResponse(source.storagePath, name);
 }
 
-export async function guessChartMetadata(db: ReturnType<typeof getDb>, chart: Record<string, unknown>) {
-  const source = extractedGuessSource(db, chart);
-  if (!source) throw new ApiError(404, "该谱面没有可下载的投稿文件");
-  const bytes = await buildChartZip(source.storagePath, "public");
-  return {
-    download_url: `/api/v1/guess-game/charts/${chart.id}/download`,
-    file_name: chartDownloadName(chart, "chart-package.zip"),
-    file_size: bytes.length,
-    files: [],
-  };
+async function chartMetadata(db: Database, chart: Row, style: Style) {
+  const source = generatedSource(db, chart, style) ?? (await legacySource(db, chart, style));
+  if (!source) throw new ApiError(404, MISSING[style]);
+  const fileName = chartDownloadName(chart, source.fileName);
+  const local = `${getSettings().apiPrefix}/${AREA[style]}/charts/${chart.id}/download`;
+  if (source.generated) {
+    const size = await chartZipSize(source.storagePath, style).catch(() => {
+      throw new ApiError(404, MISSING[style]);
+    });
+    return { download_url: local, file_name: fileName, file_size: size, files: [] };
+  }
+  const url = await getObjectStore().createDownloadUrl(source.storagePath, fileName);
+  return { download_url: url ?? local, file_name: fileName, file_size: source.size, files: [] };
 }
 
-export async function archiveChartDownload(db: ReturnType<typeof getDb>, chart: Record<string, unknown>): Promise<Response> {
-  const source = extractedArchiveSource(db, chart);
-  if (!source) throw new ApiError(404, "该谱面没有可下载的原始文件");
-  const bytes = await buildChartZip(source.storagePath, "original");
-  return zipResponse(bytes, chartDownloadName(chart, zipDownloadName(source.fileName)), "file");
+export const guessChartDownload = (db: Database, chart: Row) => chartDownload(db, chart, "public");
+export const guessChartMetadata = (db: Database, chart: Row) => chartMetadata(db, chart, "public");
+export const archiveChartDownload = (db: Database, chart: Row) => chartDownload(db, chart, "original");
+export const archiveChartMetadata = (db: Database, chart: Row) => chartMetadata(db, chart, "original");
+
+function uniqueName(base: string, used: Set<string>): string {
+  const suffix = extname(base);
+  const stem = suffix ? base.slice(0, -suffix.length) : base;
+  let name = base;
+  for (let counter = 2; used.has(name.toLowerCase()); counter += 1) name = `${stem}_${counter}${suffix}`;
+  used.add(name.toLowerCase());
+  return name;
 }
 
-export async function archiveChartMetadata(db: ReturnType<typeof getDb>, chart: Record<string, unknown>) {
-  const source = extractedArchiveSource(db, chart);
-  if (!source) throw new ApiError(404, "该谱面没有可下载的原始文件");
-  const bytes = await buildChartZip(source.storagePath, "original");
-  return {
-    download_url: `/api/v1/guess-archive/charts/${chart.id}/download`,
-    file_name: chartDownloadName(chart, zipDownloadName(source.fileName)),
-    file_size: bytes.length,
-    files: [],
-  };
-}
-
-async function namedChartEntries(
-  db: ReturnType<typeof getDb>,
-  charts: Array<Record<string, unknown>>,
-  missing: number[],
-  style: "original" | "public",
-  missingLabel: string,
-) {
-  const entries: ZipEntry[] = [];
+async function namedChartDownloads(db: Database, charts: Row[], missing: number[], style: Style) {
+  const isPublic = style === "public";
+  const skipped = missing.map((id) => (isPublic ? `谱面 ID ${id} 不存在` : `谱面 ID ${id} 不存在或未归档`));
+  const seen = new Set<string>();
   const used = new Set<string>();
-  const skipped = missing.map((id) => (style === "public" ? `谱面 ID ${id} 不存在` : `谱面 ID ${id} 不存在或未归档`));
+  const named: Array<ChartSource & { name: string }> = [];
+  let total = 0;
   for (const chart of charts) {
-    const source = style === "public" ? extractedGuessSource(db, chart) : extractedArchiveSource(db, chart);
+    const label = `ID ${chart.id}《${chart.title}》`;
+    const source = generatedSource(db, chart, style) ?? (await legacySource(db, chart, style));
     if (!source) {
-      skipped.push(style === "public" ? `ID ${chart.id}《${chart.title}》没有投稿来源` : `ID ${chart.id}《${chart.title}》没有可用原始包`);
+      skipped.push(`${label}${isPublic ? "没有投稿来源" : "没有可用原始包"}`);
       continue;
     }
-    const fileName = style === "public" ? "chart-package.zip" : zipDownloadName(source.fileName);
-    const base = chartDownloadName(chart, fileName, true);
-    let name = base;
-    let counter = 2;
-    while (used.has(name.toLowerCase())) {
-      const dot = base.lastIndexOf(".");
-      name = `${dot >= 0 ? base.slice(0, dot) : base}_${counter}${dot >= 0 ? base.slice(dot) : ""}`;
-      counter += 1;
+    if (seen.has(source.sourceKey)) {
+      skipped.push(`${label}与已选谱面共用${isPublic ? "投稿文件" : "原始包"}，已去重`);
+      continue;
     }
-    used.add(name.toLowerCase());
-    entries.push({ name, data: await buildChartZip(source.storagePath, style), stored: true, unixPermissions: 0o100644 });
+    if (source.generated) {
+      const size = isExtractedStorage(source.storagePath) ? await extractedSourceSize(source.storagePath).catch(() => null) : await objectSize(source.storagePath);
+      if (size == null) {
+        skipped.push(`${label}${isPublic ? "投稿文件不存在" : "原始包文件不存在"}`);
+        continue;
+      }
+      source.size = size;
+    }
+    seen.add(source.sourceKey);
+    total += source.size;
+    if (total > MAX_BATCH_SOURCE_BYTES) throw new ApiError(413, isPublic ? "所选投稿原文件总量不能超过 10 GiB" : "所选原始包总量不能超过 10 GiB");
+    named.push({ ...source, name: uniqueName(chartDownloadName(chart, source.fileName, true), used) });
   }
-  if (!entries.length) throw new ApiError(404, missingLabel);
-  if (skipped.length) entries.push({ name: "_下载报告.txt", data: Buffer.from(skipped.join("\n")), stored: true, externalAttr: 25165824 });
-  return entries;
+  if (!named.length) throw new ApiError(404, "所选谱面均无可下载文件");
+  return { named, skipped };
 }
 
-export async function guessBatchDownload(
-  db: ReturnType<typeof getDb>,
-  charts: Array<Record<string, unknown>>,
-  missing: number[],
-) {
-  const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
-  return zipResponse(await buildStreamingZip(entries), "guess-charts.zip");
+async function localObjectPath(key: string, target: string): Promise<string> {
+  const store = getObjectStore();
+  if (store.backend === "local") return store.pathFor(key);
+  await store.downloadTo(key, target);
+  return target;
 }
 
-export async function guessBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
-  const entries = await namedChartEntries(db, charts, missing, "public", "所选谱面均无可下载文件");
-  const bytes = await buildStreamingZip(entries);
-  return {
-    download_url: `/api/v1/guess-game/charts/download.zip?${new URLSearchParams({ ids: ids.join(",") })}`,
-    file_name: "guess-charts.zip",
-    file_size: bytes.length,
-    files: [],
-  };
+async function buildBatch(fileName: string, fill: (dir: string) => Promise<{ entries: BatchZipEntry[]; report: string }>): Promise<PreparedZip> {
+  const dir = mkdtempSync(join(tmpdir(), "zppz-batch-"));
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    const { entries, report } = await fill(dir);
+    return await prepareStreamingZip(entries, fileName, report, cleanup);
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }
 
-export async function archiveBatchDownload(
-  db: ReturnType<typeof getDb>,
-  charts: Array<Record<string, unknown>>,
-  missing: number[],
-) {
-  const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
-  return zipResponse(await buildStreamingZip(entries), "archive-charts.zip");
+async function prepareChartBatch(db: Database, charts: Row[], missing: number[], style: Style): Promise<PreparedZip> {
+  const { named, skipped } = await namedChartDownloads(db, charts, missing, style);
+  return buildBatch(BATCH_NAME[style], async (dir) => {
+    const entries: BatchZipEntry[] = [];
+    for (const [index, source] of named.entries()) {
+      const target = join(dir, `${index}.zip`);
+      if (source.generated) await writeChartZip(target, source.storagePath, style);
+      entries.push({ name: source.name, path: source.generated ? target : await localObjectPath(source.storagePath, target) });
+    }
+    return { entries, report: skipped.join("\n") };
+  });
 }
 
-export async function archiveBatchMetadata(db: ReturnType<typeof getDb>, charts: Array<Record<string, unknown>>, missing: number[], ids: number[]) {
-  const entries = await namedChartEntries(db, charts, missing, "original", "所选谱面均无可下载文件");
-  const bytes = await buildStreamingZip(entries);
-  return {
-    download_url: `/api/v1/guess-archive/charts/download.zip?${new URLSearchParams({ ids: ids.join(",") })}`,
-    file_name: "archive-charts.zip",
-    file_size: bytes.length,
-    files: [],
-  };
+function batchMetadata(prepared: PreparedZip, downloadUrl: string) {
+  prepared.cleanup();
+  return { download_url: downloadUrl, file_name: prepared.fileName, file_size: prepared.fileSize, files: [] };
 }
 
-export async function submissionDownloadMetadata(row: Record<string, unknown>, downloadUrl: string) {
+async function chartBatchMetadata(db: Database, charts: Row[], missing: number[], ids: number[], style: Style) {
+  const store = getObjectStore();
+  if (store.backend === "r2" && !charts.some((chart) => generatedSource(db, chart, style))) {
+    const { named } = await namedChartDownloads(db, charts, missing, style);
+    const files = await Promise.all(named.map(async (source) => ({ download_url: (await store.createDownloadUrl(source.storagePath, source.name))!, file_name: source.name, file_size: source.size })));
+    return { download_url: "", file_name: BATCH_NAME[style], file_size: files.reduce((total, file) => total + file.file_size, 0), files };
+  }
+  const prepared = await prepareChartBatch(db, charts, missing, style);
+  return batchMetadata(prepared, `${getSettings().apiPrefix}/${AREA[style]}/charts/download.zip?${new URLSearchParams({ ids: ids.join(",") })}`);
+}
+
+export const guessBatchDownload = async (db: Database, charts: Row[], missing: number[]) => (await prepareChartBatch(db, charts, missing, "public")).response();
+export const guessBatchMetadata = (db: Database, charts: Row[], missing: number[], ids: number[]) => chartBatchMetadata(db, charts, missing, ids, "public");
+export const archiveBatchDownload = async (db: Database, charts: Row[], missing: number[]) => (await prepareChartBatch(db, charts, missing, "original")).response();
+export const archiveBatchMetadata = (db: Database, charts: Row[], missing: number[], ids: number[]) => chartBatchMetadata(db, charts, missing, ids, "original");
+
+export async function submissionDownload(row: Row): Promise<Response> {
   const storagePath = String(row.storage_path || "");
   const fileName = String(row.file_name || "chart.zip");
-  if (needsGeneratedOriginalZip(storagePath, fileName)) {
-    try {
-      const bytes = await buildChartZip(storagePath, "original");
-      return { download_url: downloadUrl, file_name: zipDownloadName(fileName), file_size: bytes.length, files: [] };
-    } catch {
-      throw new ApiError(404, "投稿文件不存在");
-    }
-  }
+  if (needsGeneratedOriginalZip(storagePath, fileName)) return chartZipResponse(storagePath, zipDownloadName(fileName), "original");
+  return storedFileResponse(storagePath, fileName);
+}
+
+export async function submissionDownloadMetadata(row: Row, downloadUrl: string) {
+  const storagePath = String(row.storage_path || "");
+  const fileName = String(row.file_name || "chart.zip");
   try {
-    const info = await getObjectStore().head(storagePath);
-    return { download_url: downloadUrl, file_name: fileName, file_size: info.size, files: [] };
+    if (needsGeneratedOriginalZip(storagePath, fileName)) {
+      return { download_url: downloadUrl, file_name: zipDownloadName(fileName), file_size: await chartZipSize(storagePath, "original"), files: [] };
+    }
+    const store = getObjectStore();
+    const info = await store.head(storagePath);
+    const url = await store.createDownloadUrl(storagePath, fileName);
+    return { download_url: url ?? downloadUrl, file_name: fileName, file_size: info.size, files: [] };
   } catch {
     throw new ApiError(404, "投稿文件不存在");
   }
 }
 
-async function adminSubmissionEntries(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>) {
-  const entries: ZipEntry[] = [];
-  const missing: Array<Record<string, unknown>> = [];
-  const used = new Set<string>();
-  for (const row of rows) {
-    const storage = String(row.storage_path || "");
-    const generated = needsGeneratedOriginalZip(storage, String(row.file_name || ""));
-    let data: Buffer;
-    try {
-      data = generated ? await buildChartZip(storage, "original") : await getObjectStore().getBytes(storage);
-    } catch {
-      missing.push(row);
-      continue;
+async function prepareAdminBatch(db: Database, rows: Row[]): Promise<PreparedZip> {
+  if (rows.length > MAX_BATCH_FILES) throw new ApiError(413, `一次最多下载 ${MAX_BATCH_FILES} 份投稿`);
+  return buildBatch("submissions.zip", async (dir) => {
+    const entries: BatchZipEntry[] = [];
+    const missing: Row[] = [];
+    const used = new Set<string>();
+    let total = 0;
+    for (const row of rows) {
+      const storage = String(row.storage_path || "");
+      const fileName = String(row.file_name || "chart.zip");
+      const generated = needsGeneratedOriginalZip(storage, fileName);
+      let path = join(dir, `${row.id}.zip`);
+      try {
+        if (generated) await writeChartZip(path, storage, "original");
+        else path = await localObjectPath(storage, path);
+      } catch {
+        missing.push(row);
+        continue;
+      }
+      const stat = statSync(path, { throwIfNoEntry: false });
+      if (!stat?.isFile()) {
+        missing.push(row);
+        continue;
+      }
+      total += stat.size;
+      if (total > MAX_BATCH_SOURCE_BYTES) throw new ApiError(413, "所选投稿原文件总量不能超过 10 GiB");
+      const user = getRow(db, "SELECT user_code FROM users WHERE id = ?", row.user_id);
+      const song = row.source_song_id == null ? null : getRow(db, "SELECT song_name FROM songs WHERE id = ?", row.source_song_id);
+      const downloadName = generated ? zipDownloadName(fileName) : fileName;
+      const base = safeDownloadName(`${row.track}_${user?.user_code ?? row.user_id}_${song?.song_name ?? "未关联曲目"}_${row.id}_${downloadName}`, `submission_${row.id}${extname(downloadName)}`);
+      entries.push({ name: uniqueName(base, used), path });
     }
-    const user = db.query("SELECT user_code FROM users WHERE id = ?").get(row.user_id as number) as { user_code: string } | null;
-    const song = row.source_song_id == null ? null : (db.query("SELECT song_name FROM songs WHERE id = ?").get(row.source_song_id as number) as { song_name: string } | null);
-    const downloadName = generated ? zipDownloadName(String(row.file_name || "chart.zip")) : String(row.file_name || "chart.zip");
-    const base = safeDownloadName(
-      `${row.track}_${user?.user_code ?? row.user_id}_${song?.song_name ?? "未关联曲目"}_${row.id}_${downloadName}`,
-      `submission_${row.id}.zip`,
-    );
-    let name = base;
-    let counter = 2;
-    while (used.has(name.toLowerCase())) {
-      const dot = base.lastIndexOf(".");
-      name = `${dot >= 0 ? base.slice(0, dot) : base}_${counter}${dot >= 0 ? base.slice(dot) : ""}`;
-      counter += 1;
-    }
-    used.add(name.toLowerCase());
-    entries.push({ name, data, stored: true, unixPermissions: 0o100644 });
-  }
-  if (!entries.length) throw new ApiError(404, "所选投稿文件均不存在");
-  if (missing.length) {
-    const report = `以下投稿文件不存在：\n${missing.map((row) => `- ID ${row.id}: ${row.file_name}`).join("\n")}`;
-    entries.push({ name: "_下载报告.txt", data: Buffer.from(report), stored: true, externalAttr: 25165824 });
-  }
-  return entries;
+    if (!entries.length) throw new ApiError(404, "所选投稿文件均不存在");
+    return { entries, report: missing.length ? `以下投稿文件不存在：\n${missing.map((row) => `- ID ${row.id}: ${row.file_name}`).join("\n")}` : "" };
+  });
 }
 
-export async function adminBatchDownload(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>) {
-  return zipResponse(await buildStreamingZip(await adminSubmissionEntries(db, rows)), "submissions.zip");
-}
-
-export async function adminBatchMetadata(db: ReturnType<typeof getDb>, rows: Array<Record<string, unknown>>, downloadUrl: string) {
-  const bytes = await buildStreamingZip(await adminSubmissionEntries(db, rows));
-  return { download_url: downloadUrl, file_name: "submissions.zip", file_size: bytes.length, files: [] };
-}
+export const adminBatchDownload = async (db: Database, rows: Row[]) => (await prepareAdminBatch(db, rows)).response();
+export const adminBatchMetadata = async (db: Database, rows: Row[], downloadUrl: string) => batchMetadata(await prepareAdminBatch(db, rows), downloadUrl);

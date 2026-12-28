@@ -1,11 +1,23 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
-import { ArchiveParseError, prepareArchive, type PreparedArchive } from "../guessGame/importer.ts";
+import {
+  ArchiveParseError,
+  COVER_CONTENT_TYPES,
+  defaultPublicFiles,
+  detectCover,
+  extractAllArchiveMembers,
+  formatPublicMaidata,
+  prepareArchive,
+  prepareMembers,
+  VIDEO_MEMBER_NAMES,
+  type PreparedArchive,
+} from "../guessGame/importer.ts";
 import { getObjectStore, materializedObject } from "./objectStorage.ts";
-import { safeDownloadName } from "./downloads.ts";
+import { safeDownloadName, tempFileDownloadResponse, writeZipFile } from "./downloads.ts";
 import { utcNowSqlite } from "../../core/time.ts";
+import { getDb } from "../../db/client.ts";
 
 export const MANIFEST_NAME = "manifest.json";
 const EXTRACTED_SCHEMA = 1;
@@ -193,54 +205,238 @@ export async function enqueueChartStorageDeletion(db: Database, storagePath: str
   enqueueStorageDeletion(db, publicStoragePath);
 }
 
-export async function materializedMembers(manifest: ChartManifest): Promise<{ files: Record<string, string>; cleanup: () => void }> {
-  const dir = mkdtempSync(join(tmpdir(), "zppz-members-"));
-  const files: Record<string, string> = {};
+export async function drainStorageDeletions(db: Database = getDb(), limit = 200): Promise<number> {
   const store = getObjectStore();
-  for (const member of manifest.members) {
-    const target = join(dir, member.name);
-    mkdirSync(join(target, ".."), { recursive: true });
-    await store.downloadTo(member.key, target);
-    files[member.name] = target;
+  const rows = db.query("SELECT id, object_key FROM storage_deletions ORDER BY id LIMIT ?").all(limit) as Array<{ id: number; object_key: string }>;
+  let deleted = 0;
+  for (const row of rows) {
+    try {
+      await store.delete(row.object_key);
+      db.query("DELETE FROM storage_deletions WHERE id = ?").run(row.id);
+      deleted += 1;
+    } catch (error) {
+      db.query("UPDATE storage_deletions SET attempts = attempts + 1, last_error = ?, updated_at = ? WHERE id = ?").run(
+        String(error instanceof Error ? error.message : error).slice(0, 500),
+        utcNowSqlite(),
+        row.id,
+      );
+    }
+  }
+  return deleted;
+}
+
+let draining = false;
+export function drainStorageDeletionsInBackground(db: Database = getDb()): void {
+  if (draining) return;
+  draining = true;
+  void drainStorageDeletions(db)
+    .catch((error) => console.error("Background object-storage cleanup failed", error))
+    .finally(() => {
+      draining = false;
+    });
+}
+
+export async function deleteObjectOrQueue(db: Database, key: string): Promise<void> {
+  try {
+    await getObjectStore().delete(key);
+  } catch {
+    enqueueStorageDeletion(db, key);
+  }
+}
+
+function memberTarget(root: string, name: string): string {
+  const base = resolve(root);
+  const target = resolve(base, name);
+  if (!target.startsWith(`${base}/`)) throw new ArchiveParseError("压缩包包含不安全路径");
+  mkdirSync(dirname(target), { recursive: true });
+  return target;
+}
+
+export async function materializedMembers(manifest: ChartManifest): Promise<{ files: Record<string, string>; cleanup: () => void }> {
+  const store = getObjectStore();
+  const files: Record<string, string> = {};
+  if (store.backend === "local") {
+    for (const member of manifest.members) {
+      const path = store.pathFor(member.key);
+      if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new ArchiveParseError(`解压文件缺失: ${member.name}`);
+      files[member.name] = path;
+    }
+    return { files, cleanup: () => undefined };
+  }
+  const dir = mkdtempSync(join(tmpdir(), "zppz-members-"));
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  try {
+    for (const member of manifest.members) {
+      const target = memberTarget(dir, member.name);
+      await store.downloadTo(member.key, target);
+      files[member.name] = target;
+    }
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+  return { files, cleanup };
+}
+
+export async function prepareStoredChart(storagePath: string, destination: string, fileName = ""): Promise<PreparedArchive> {
+  if (!isExtractedStorage(storagePath)) {
+    const suffix = extname(storagePath).toLowerCase() || extname(fileName).toLowerCase();
+    const object = await materializedObject(storagePath, suffix);
+    try {
+      return await prepareArchive(object.path, destination);
+    } finally {
+      object.cleanup();
+    }
+  }
+  const manifest = await verifyExtractedChart(storagePath);
+  const materialized = await materializedMembers(manifest);
+  try {
+    const members: Record<string, string> = {};
+    const root = join(destination, "members");
+    mkdirSync(root, { recursive: true });
+    for (const [name, source] of Object.entries(materialized.files)) {
+      const target = memberTarget(root, name);
+      copyFileSync(source, target);
+      members[name] = target;
+    }
+    return await prepareMembers(members, destination);
+  } finally {
+    materialized.cleanup();
+  }
+}
+
+function publicSelection(manifest: ChartManifest): Array<[string, string]> {
+  if (manifest.publicFiles.length) return [...manifest.publicFiles];
+  return defaultPublicFiles(manifest.members.map((member) => member.name)).map((item) => [item.outputName, item.memberName]);
+}
+
+export async function previewKeysFromManifest(storagePath: string) {
+  const manifest = await verifyExtractedChart(storagePath);
+  const members = new Map(manifest.members.map((member) => [member.name, member]));
+  const selected = new Map(publicSelection(manifest));
+  const keyOf = (output: string | undefined) => {
+    const member = output ? selected.get(output) : undefined;
+    return member ? (members.get(member)?.key ?? null) : null;
+  };
+  const trackName = ["track.mp3", "track.ogg"].find((name) => selected.has(name)) ?? "";
+  let backgroundName = ["bg.png", "bg.jpg", "bg.webp"].find((name) => selected.has(name)) ?? "";
+  const videoName = VIDEO_MEMBER_NAMES.find((name) => selected.has(name)) ?? null;
+  const backgroundKey = keyOf(backgroundName);
+  let backgroundMime = COVER_CONTENT_TYPES[extname(backgroundName).toLowerCase()] ?? "application/octet-stream";
+  if (backgroundKey) {
+    const detected = await detectCover(await getObjectStore().getBytes(backgroundKey));
+    backgroundName = `bg${detected.suffix}`;
+    backgroundMime = detected.contentType;
   }
   return {
-    files,
-    cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    maidataKey: keyOf("maidata.txt"),
+    trackKey: keyOf(trackName),
+    backgroundKey,
+    videoKey: keyOf(videoName ?? undefined),
+    trackName,
+    backgroundName,
+    videoName,
+    backgroundMime,
   };
+}
+
+export async function extractedSourceSize(storagePath: string): Promise<number> {
+  return (await loadManifest(storagePath)).members.reduce((total, member) => total + member.size, 0);
 }
 
 export function memberCompressStored(memberName: string): boolean {
   return STORED_MEDIA_SUFFIXES.has(extname(memberName).toLowerCase());
 }
 
-export async function buildChartZip(storagePath: string, style: "original" | "public"): Promise<Buffer> {
-  const { buildZip } = await import("./downloads.ts");
-  const { buildPublicPackage } = await import("../guessGame/importer.ts");
-  if (!isExtractedStorage(storagePath)) throw new ArchiveParseError("投稿尚未迁移为解压文件");
-  const manifest = await loadManifest(storagePath);
-  const materialized = await materializedMembers(manifest);
-  try {
-    if (style === "original") {
-      const entries = manifest.members.map((member) => ({
-        name: member.name,
-        data: readFileSync(materialized.files[member.name]!),
-        stored: memberCompressStored(member.name),
-      }));
-      return await buildZip(entries);
+const PUBLIC_ORDER = ["maidata.txt", "track.mp3", "track.ogg", "bg.jpg", "bg.png", "bg.webp", ...VIDEO_MEMBER_NAMES];
+
+async function publicMembersForDownload(manifest: ChartManifest, files: Record<string, string>): Promise<Array<[string, string]>> {
+  let selected = publicSelection(manifest).filter(([, member]) => files[member]);
+  const cover = selected.find(([output]) => output.startsWith("bg.") && !output.endsWith(".mp4"));
+  if (cover) {
+    const detected = await detectCover(readFileSync(files[cover[1]]!));
+    selected = selected.map(([output, member]) => [output === cover[0] ? `bg${detected.suffix}` : output, member]);
+  }
+  const rank = (name: string) => {
+    const index = PUBLIC_ORDER.indexOf(name);
+    return index < 0 ? 99 : index;
+  };
+  return selected.sort((a, b) => rank(a[0]) - rank(b[0]));
+}
+
+async function writeMembersZip(target: string, members: Array<[string, string]>): Promise<void> {
+  await writeZipFile(
+    target,
+    members.map(([name, path]) => ({ name, path, stored: memberCompressStored(name) })),
+  );
+}
+
+async function writePublicZip(target: string, files: Array<[string, string]>): Promise<void> {
+  const entries = [];
+  for (const [name, path] of files) {
+    if (name === "maidata.txt") {
+      entries.push({ name, data: await formatPublicMaidata(readFileSync(path)), stored: false, unixPermissions: 0o600 });
+    } else {
+      entries.push({ name, path, stored: true, unixPermissions: 0o100644 });
     }
-    const files: Record<string, string> = {};
-    for (const [output, member] of manifest.publicFiles) {
-      if (materialized.files[member]) files[output] = materialized.files[member]!;
-    }
-    const dir = mkdtempSync(join(tmpdir(), "zppz-public-"));
-    const target = join(dir, "chart.zip");
+  }
+  await writeZipFile(target, entries);
+}
+
+export async function writeChartZip(target: string, storagePath: string, style: "original" | "public"): Promise<void> {
+  mkdirSync(dirname(target), { recursive: true });
+  if (isExtractedStorage(storagePath)) {
+    const manifest = await verifyExtractedChart(storagePath);
+    const materialized = await materializedMembers(manifest);
     try {
-      await buildPublicPackage(target, files);
-      return readFileSync(target);
+      if (style === "original") {
+        await writeMembersZip(target, manifest.members.map((member) => [member.name, materialized.files[member.name]!]));
+      } else {
+        const selected = await publicMembersForDownload(manifest, materialized.files);
+        await writePublicZip(target, selected.map(([output, member]) => [output, materialized.files[member]!]));
+      }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      materialized.cleanup();
+    }
+    return;
+  }
+  const suffix = extname(storagePath).toLowerCase();
+  const object = await materializedObject(storagePath, suffix);
+  const dir = mkdtempSync(join(tmpdir(), "zppz-legacy-zip-"));
+  try {
+    if (style === "original" && suffix === ".zip") {
+      copyFileSync(object.path, target);
+    } else if (style === "original") {
+      await writeMembersZip(target, Object.entries(extractAllArchiveMembers(object.path, dir)));
+    } else {
+      const prepared = await prepareArchive(object.path, join(dir, "assets"));
+      await writePublicZip(target, PUBLIC_ORDER.filter((name) => prepared.files[name]).map((name) => [name, prepared.files[name]!]));
     }
   } finally {
-    materialized.cleanup();
+    object.cleanup();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function chartZipSize(storagePath: string, style: "original" | "public"): Promise<number> {
+  const dir = mkdtempSync(join(tmpdir(), "zppz-chart-zip-size-"));
+  try {
+    const target = join(dir, "chart.zip");
+    await writeChartZip(target, storagePath, style);
+    return statSync(target).size;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function chartZipResponse(storagePath: string, fileName: string, style: "original" | "public"): Promise<Response> {
+  const dir = mkdtempSync(join(tmpdir(), "zppz-chart-zip-"));
+  const target = join(dir, "chart.zip");
+  try {
+    await writeChartZip(target, storagePath, style);
+    return tempFileDownloadResponse(target, fileName, () => rmSync(dir, { recursive: true, force: true }));
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
   }
 }

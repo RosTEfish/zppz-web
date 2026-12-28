@@ -10,19 +10,20 @@ import { resetAllData } from "../modules/admin/reset.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { phaseSchedule } from "./helpers.ts";
 import { getSettings } from "../core/config.ts";
-import { getDb } from "../db/client.ts";
+import { getDb, getRow } from "../db/client.ts";
 import { can, getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { checkSong, createBanImport, enforceQueryRateLimit, enforceSongAllowed, normalizeText, publishBanImport, searchBanEntries, serializeImport, serializePreview } from "../modules/banlist/service.ts";
 import { drawForUser, ensureGlobalDraw, getDrawResults, runDraw } from "../modules/draw/service.ts";
 import { mySwapPayload, rollForUser, swapAudit } from "../modules/swap/service.ts";
 import { eventStreamResponse } from "../modules/realtime/stream.ts";
-import { enqueueUploadJob, serializeProcessingJob } from "../modules/submissions/processing.ts";
-import { completeLegacyUpload, formFlag } from "../modules/submissions/legacyUpload.ts";
+import { cancelProcessingJob, listVisibleJobs, serializeProcessingJob } from "../modules/submissions/processing.ts";
+import { deleteSubmissions, eligibleSong, normalizeTrack, requireParticipant, requireSubmissionPhase } from "../modules/submissions/support.ts";
+import { cancelIntent, completeLegacyUpload, confirmIntent, createParticipantIntent, formFlag, intentStatus, writeLocalIntentContent } from "../modules/submissions/uploads.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { buildZip, fileDownloadDisposition, fileDownloadResponse, parseCsvIds, requireDownloadToken, zipResponse } from "./zipHelpers.ts";
+import { fileDownloadDisposition, MAX_BATCH_FILES, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
-import { manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
+import { chartPreviewManifest, manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { parseLocalAssetToken } from "../modules/preview/tokens.ts";
 import {
   cancelSubscription,
@@ -37,9 +38,7 @@ import {
   validateAssetSignature,
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
-import { isExtractedStorage, loadManifest, materializedMembers, memberCompressStored, zipDownloadName } from "../modules/storage/chartStorage.ts";
-import { archiveChartDownload, archiveChartMetadata, chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart } from "./remaining.ts";
-import { readFileSync } from "node:fs";
+import { chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, submissionDownload } from "./remaining.ts";
 
 const idParam = t.Object({ id: t.Numeric() });
 const chartIdParam = t.Object({ chart_id: t.Numeric() });
@@ -48,27 +47,6 @@ const jobParam = t.Object({ job_id: t.String() });
 
 function gone(): never {
   throw new ApiError(410, "旧式换曲申请已取消，请使用 Stage2 即时换曲");
-}
-
-function requireParticipant(user: { identity: string }) {
-  if (user.identity !== "participant") throw new ApiError(403, "仅参赛者可以上传投稿");
-}
-
-function normalizeTrack(track: unknown, fallback = "normal"): string {
-  const value = String(track ?? fallback).trim().toLowerCase();
-  if (!["normal", "j", "exhibition"].includes(value)) throw new ApiError(422, "投稿类型必须为 normal、j 或 exhibition");
-  return value;
-}
-
-function eligibleSong(db: ReturnType<typeof getDb>, eventId: number, userId: number, songId: number) {
-  const song = db.query("SELECT * FROM songs WHERE id = ? AND event_id = ?").get(songId, eventId) as Record<string, unknown> | null;
-  if (!song) throw new ApiError(404, "候选曲目不存在");
-  if (Number(song.submitted_by_id) === userId) return { song, sourceKind: "self" };
-  const assignment = db
-    .query("SELECT id FROM draw_assignments WHERE event_id = ? AND assigned_to_id = ? AND song_id = ? AND status = 'active'")
-    .get(eventId, userId, songId);
-  if (!assignment) throw new ApiError(403, "该曲目不在你的投稿候选中");
-  return { song, sourceKind: "assigned" };
 }
 
 function requestOrigin(request: Request): string {
@@ -341,15 +319,17 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/guess-game/charts/download.zip",
     async ({ query, cookie }) => {
       const db = getDb();
-      const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一张谱面", limitDetail: "一次最多选择 100 张谱面" })!;
+      const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: MAX_BATCH_FILES, emptyDetail: "请至少选择一张谱面", limitDetail: `一次最多选择 ${MAX_BATCH_FILES} 张谱面` })!;
       const eventId = currentEventId(db);
       const publicOnly = !can(getPhaseStatus(db), "normal_submission_public");
       const charts = ids
         .map((id) => db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(id, eventId) as Record<string, unknown> | null)
         .filter((row): row is Record<string, unknown> => Boolean(row && chartVisible(row, publicOnly)));
       const missing = ids.filter((id) => !charts.some((chart) => Number(chart.id) === id));
-      setDownloadConfirmationCookie(cookie, requireDownloadToken(query.download_token ?? null));
-      return guessBatchDownload(db, charts, missing);
+      const token = requireDownloadToken(query.download_token ?? null);
+      const response = await guessBatchDownload(db, charts, missing);
+      setDownloadConfirmationCookie(cookie, token);
+      return response;
     },
     { query: t.Object({ ids: t.String(), download_token: t.Optional(t.String()) }) },
   )
@@ -357,7 +337,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/guess-game/charts/download-metadata",
     async ({ query }) => {
       const db = getDb();
-      const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: 100, emptyDetail: "请至少选择一张谱面", limitDetail: "一次最多选择 100 张谱面" })!;
+      const ids = parseCsvIds(query.ids ?? null, { required: true, maxItems: MAX_BATCH_FILES, emptyDetail: "请至少选择一张谱面", limitDetail: `一次最多选择 ${MAX_BATCH_FILES} 张谱面` })!;
       const eventId = currentEventId(db);
       const publicOnly = !can(getPhaseStatus(db), "normal_submission_public");
       const charts = ids
@@ -438,17 +418,10 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/guess-game/charts/:chart_id/preview-manifest",
     async ({ request, params, set }) => {
       const db = getDb();
-      const chart = db.query("SELECT * FROM guess_charts WHERE id = ?").get(Number(params.chart_id)) as Record<string, unknown> | null;
-      if (!chart || chart.source_submission_id == null) throw new ApiError(404, "谱面不存在");
-      const sourceType = chart.source_submission_type === "admin" ? "admin_archive" : "submission";
-      const source =
-        sourceType === "admin_archive"
-          ? (db.query("SELECT * FROM admin_guess_archives WHERE id = ?").get(chart.source_submission_id as number) as Record<string, unknown> | null)
-          : (db.query("SELECT * FROM submissions WHERE id = ?").get(chart.source_submission_id as number) as Record<string, unknown> | null);
-      if (!source) throw new ApiError(404, "谱面不存在");
-      const bundle = preparePreviewManifest(db, { eventId: Number(chart.event_id), sourceType, sourceId: Number(source.id), sourceStoragePath: String(source.storage_path) });
+      const chart = getRow(db, "SELECT * FROM guess_charts WHERE id = ? AND event_id = ?", Number(params.chart_id), currentEventId(db));
+      if (!chart || (!["j", "exhibition"].includes(String(chart.source_submission_type)) && !can(getPhaseStatus(db), "normal_submission_public"))) throw new ApiError(404, "谱面不存在");
       set.headers["cache-control"] = "private, no-store";
-      return manifestPayload(db, bundle, requestOrigin(request), Number(chart.source_level_slot));
+      return chartPreviewManifest(db, chart, requestOrigin(request));
     },
     { params: chartIdParam },
   )
@@ -738,31 +711,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/submissions/upload-intents",
     async ({ request, body }) => {
       const db = getDb();
-      const user = requireUser(db, request);
-      requireParticipant(user);
-      if (!can(getPhaseStatus(db), "submission")) throw new ApiError(409, "投稿尚未开放");
-      const track = normalizeTrack(body.track);
-      const eventId = currentEventId(db);
-      const songId = body.song_id == null ? null : Number(body.song_id);
-      const submissionId = body.submission_id == null ? null : Number(body.submission_id);
-      if (track !== "exhibition" && songId == null && submissionId == null) throw new ApiError(422, "普通和 J 投稿必须关联候选曲目");
-      if (songId != null) eligibleSong(db, eventId, user.id, songId);
-      const contentType = body.content_type;
-      const id = crypto.randomUUID().replaceAll("-", "");
-      const objectKey = `events/${eventId}/uploads/${id}/${body.file_name}`;
-      const expires = new Date(Date.now() + getSettings().uploadIntentTtlSeconds * 1000).toISOString().replace("T", " ").replace("Z", "");
-      const now = utcNowSqlite();
-      db.query(
-        `INSERT INTO submission_upload_intents (id, event_id, user_id, source_song_id, replace_submission_id, track, file_name, file_size, content_type, object_key, acknowledge_ban_warning, is_admin, status, error_message, expires_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending', '', ?, ?, ?)`,
-      ).run(id, eventId, user.id, songId, submissionId, track, body.file_name, body.file_size, contentType, objectKey, body.acknowledge_ban_warning ? 1 : 0, expires, now, now);
-      return {
-        id,
-        upload_url: await getObjectStore().createUploadUrl(id, contentType, objectKey),
-        method: "PUT",
-        headers: { "Content-Type": contentType },
-        expires_at: expires,
-      };
+      return createParticipantIntent(db, requireUser(db, request), body);
     },
     {
       body: t.Object({
@@ -780,32 +729,16 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/submissions/upload-intents/:intent_id/content",
     async ({ request, params, set }) => {
       const db = getDb();
-      const user = requireUser(db, request);
-      if (getObjectStore().backend !== "local") throw new ApiError(404, "本地上传入口未启用");
-      const intent = db.query("SELECT * FROM submission_upload_intents WHERE id = ?").get(params.intent_id) as Record<string, unknown> | null;
-      if (!intent || Number(intent.user_id) !== user.id) throw new ApiError(404, "上传意图不存在");
-      const bytes = Buffer.from(await request.arrayBuffer());
-      if (bytes.length !== Number(intent.file_size)) throw new ApiError(422, "上传文件大小与声明值不一致");
-      await getObjectStore().putBytes(String(intent.object_key), bytes, String(intent.content_type));
+      await writeLocalIntentContent(db, requireUser(db, request), params.intent_id, request);
       set.status = 204;
     },
-    { params: intentParam },
+    { params: intentParam, parse: "none" },
   )
   .post(
     "/api/v1/submissions/upload-intents/:intent_id/complete",
-    async ({ request, params }) => {
+    ({ request, params }) => {
       const db = getDb();
-      const user = requireUser(db, request);
-      const intent = db.query("SELECT * FROM submission_upload_intents WHERE id = ?").get(params.intent_id) as Record<string, unknown> | null;
-      if (!intent || Number(intent.user_id) !== user.id) throw new ApiError(404, "上传意图不存在");
-      try {
-        const info = await getObjectStore().head(String(intent.object_key));
-        if (info.size !== Number(intent.file_size)) throw new ApiError(409, "R2 中尚未找到完整上传文件，请重试");
-      } catch (error) {
-        if (error instanceof ApiError) throw error;
-        throw new ApiError(409, "R2 中尚未找到完整上传文件，请重试");
-      }
-      return serializeProcessingJob(db, enqueueUploadJob(db, intent));
+      return confirmIntent(db, requireUser(db, request), params.intent_id, false);
     },
     { params: intentParam },
   )
@@ -813,21 +746,15 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/submissions/upload-intents/:intent_id/status",
     ({ request, params }) => {
       const db = getDb();
-      const user = requireUser(db, request);
-      const job = db.query("SELECT * FROM submission_processing_jobs WHERE upload_intent_id = ?").get(params.intent_id) as Record<string, unknown> | null;
-      if (!job || Number(job.user_id) !== user.id) throw new ApiError(404, "处理任务不存在");
-      return serializeProcessingJob(db, job);
+      return intentStatus(db, requireUser(db, request), params.intent_id, false);
     },
     { params: intentParam },
   )
   .delete(
     "/api/v1/submissions/upload-intents/:intent_id",
-    ({ request, params, set }) => {
+    async ({ request, params, set }) => {
       const db = getDb();
-      const user = requireUser(db, request);
-      const intent = db.query("SELECT * FROM submission_upload_intents WHERE id = ? AND user_id = ?").get(params.intent_id, user.id) as Record<string, unknown> | null;
-      if (!intent) throw new ApiError(404, "上传意图不存在");
-      db.query("UPDATE submission_upload_intents SET status='cancelled', updated_at=? WHERE id=?").run(utcNowSqlite(), intent.id);
+      await cancelIntent(db, requireUser(db, request), params.intent_id, false);
       set.status = 204;
     },
     { params: intentParam },
@@ -835,19 +762,16 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .get("/api/v1/submissions/processing-jobs", ({ request }) => {
     const db = getDb();
     const user = requireUser(db, request);
-    const jobs = db.query("SELECT * FROM submission_processing_jobs WHERE user_id = ? ORDER BY created_at DESC").all(user.id) as Array<Record<string, unknown>>;
-    return jobs.map((job) => serializeProcessingJob(db, job));
+    return listVisibleJobs(db, currentEventId(db), user.id).map((job) => serializeProcessingJob(db, job));
   })
   .post(
     "/api/v1/submissions/processing-jobs/:job_id/cancel",
-    ({ request, params }) => {
+    async ({ request, params }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const job = db.query("SELECT * FROM submission_processing_jobs WHERE id = ? AND user_id = ?").get(params.job_id, user.id) as Record<string, unknown> | null;
-      if (!job) throw new ApiError(404, "处理任务不存在");
-      if (job.status !== "queued") throw new ApiError(409, "任务已经开始处理，无法取消");
-      db.query("UPDATE submission_processing_jobs SET status='cancelled', updated_at=? WHERE id=?").run(utcNowSqlite(), job.id);
-      return serializeProcessingJob(db, db.query("SELECT * FROM submission_processing_jobs WHERE id = ?").get(job.id as string) as Record<string, unknown>);
+      const job = getRow(db, "SELECT id FROM submission_processing_jobs WHERE id = ? AND user_id = ? AND event_id = ?", params.job_id, user.id, currentEventId(db));
+      if (!job) throw new ApiError(404, "后台任务不存在");
+      return serializeProcessingJob(db, await cancelProcessingJob(db, job.id));
     },
     { params: jobParam },
   )
@@ -858,14 +782,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const user = requireUser(db, request);
       const row = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
       if (!row || (Number(row.user_id) !== user.id && !hasAdminAccess(user) && !hasRole(user, "pool_editor"))) throw new ApiError(404, "投稿不存在");
-      if (isExtractedStorage(String(row.storage_path))) {
-        const manifest = await loadManifest(String(row.storage_path));
-        const materialized = await materializedMembers(manifest);
-        const entries = Object.entries(materialized.files).map(([name, path]) => ({ name, data: readFileSync(path), stored: memberCompressStored(name) }));
-        materialized.cleanup();
-        return zipResponse(await buildZip(entries), zipDownloadName(String(row.file_name)), "file");
-      }
-      return fileDownloadResponse(getObjectStore().pathFor(String(row.storage_path)), String(row.file_name));
+      return submissionDownload(row);
     },
     { params: idParam },
   )
@@ -884,14 +801,14 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   )
   .delete(
     "/api/v1/submissions/:id",
-    ({ request, params }) => {
+    async ({ request, params }) => {
       const db = getDb();
       const user = requireUser(db, request);
       requireParticipant(user);
-      if (!can(getPhaseStatus(db), "submission")) throw new ApiError(409, "投稿尚未开放");
-      const row = db.query("SELECT * FROM submissions WHERE id = ? AND user_id = ?").get(Number(params.id), user.id);
+      requireSubmissionPhase(db);
+      const row = getRow(db, "SELECT * FROM submissions WHERE id = ? AND user_id = ? AND event_id = ?", Number(params.id), user.id, currentEventId(db));
       if (!row) throw new ApiError(404, "投稿不存在");
-      db.query("DELETE FROM submissions WHERE id = ?").run(Number(params.id));
+      await deleteSubmissions(db, [row]);
       return { message: "投稿已删除" };
     },
     { params: idParam },

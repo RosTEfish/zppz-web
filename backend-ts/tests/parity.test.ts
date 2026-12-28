@@ -750,12 +750,12 @@ describe("python parity contracts", () => {
     };
     expect(chart.title).toBe("Valid");
     expect(chart.level).toBe("13");
-    expect(chart.is_self_selected).toBe(0);
+    expect(chart.is_self_selected).toBe(1);
 
-    const guessName = "Valid_13_非自选_chart-package.zip";
+    const guessName = "Valid_13_自选_chart-package.zip";
     const guessDownload = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/${chart.id}/download`));
     expect(guessDownload.status).toBe(200);
-    expect(guessDownload.headers.get("content-disposition")).toBe(`attachment; filename*=utf-8''Valid_13_%E9%9D%9E%E8%87%AA%E9%80%89_chart-package.zip`);
+    expect(guessDownload.headers.get("content-disposition")).toBe(`attachment; filename*=utf-8''Valid_13_%E8%87%AA%E9%80%89_chart-package.zip`);
     const guessBytes = Buffer.from(await guessDownload.arrayBuffer());
     const guessZip = await JSZip.loadAsync(guessBytes);
     expect(Object.keys(guessZip.files).sort()).toEqual(["bg.png", "maidata.txt", "track.mp3"]);
@@ -774,7 +774,7 @@ describe("python parity contracts", () => {
     const guessBatch = await app.handle(new Request(`http://localhost/api/v1/guess-game/charts/download.zip?ids=${chart.id}`));
     expect(guessBatch.status).toBe(200);
     const guessBatchZip = await JSZip.loadAsync(Buffer.from(await guessBatch.arrayBuffer()));
-    const guessInnerName = `${chart.id}_Valid_13_非自选_chart-package.zip`;
+    const guessInnerName = `${chart.id}_Valid_13_自选_chart-package.zip`;
     expect(Object.keys(guessBatchZip.files)).toContain(guessInnerName);
     const guessInner = Buffer.from(await guessBatchZip.file(guessInnerName)!.async("uint8array"));
     expect(zipMembers(guessInner).find((member) => member.name === "maidata.txt")?.externalAttr).toBe(25165824);
@@ -783,10 +783,10 @@ describe("python parity contracts", () => {
     const now = "2026-01-02 03:04:05.000000";
     db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES ('Next', 'zppz-next', 1, ?, ?)").run(now, now);
 
-    const archiveName = "Valid_13_非自选_chart.zip";
+    const archiveName = "Valid_13_自选_chart.zip";
     const archiveDownload = await app.handle(new Request(`http://localhost/api/v1/guess-archive/charts/${chart.id}/download`));
     expect(archiveDownload.status).toBe(200);
-    expect(archiveDownload.headers.get("content-disposition")).toBe(`attachment; filename*=utf-8''Valid_13_%E9%9D%9E%E8%87%AA%E9%80%89_chart.zip`);
+    expect(archiveDownload.headers.get("content-disposition")).toBe(`attachment; filename*=utf-8''Valid_13_%E8%87%AA%E9%80%89_chart.zip`);
     const archiveBytes = Buffer.from(await archiveDownload.arrayBuffer());
     const archiveZip = await JSZip.loadAsync(archiveBytes);
     expect(Object.keys(archiveZip.files).sort()).toEqual(["nested/bg.png", "nested/maidata.txt", "nested/track.mp3"]);
@@ -802,7 +802,7 @@ describe("python parity contracts", () => {
     const archiveBatch = await app.handle(new Request(`http://localhost/api/v1/guess-archive/charts/download.zip?ids=${chart.id}`));
     expect(archiveBatch.status).toBe(200);
     const archiveBatchZip = await JSZip.loadAsync(Buffer.from(await archiveBatch.arrayBuffer()));
-    const archiveInnerName = `${chart.id}_Valid_13_非自选_chart.zip`;
+    const archiveInnerName = `${chart.id}_Valid_13_自选_chart.zip`;
     expect(Object.keys(archiveBatchZip.files)).toContain(archiveInnerName);
     const archiveInner = await JSZip.loadAsync(Buffer.from(await archiveBatchZip.file(archiveInnerName)!.async("uint8array")));
     expect(Object.keys(archiveInner.files).sort()).toEqual(["nested/bg.png", "nested/maidata.txt", "nested/track.mp3"]);

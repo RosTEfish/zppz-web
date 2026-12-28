@@ -20,11 +20,9 @@ import { setSessionCookie } from "./cookies.ts";
 import { jsonDecodeError } from "./jsonOffset.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import {
-  hasAdminAccess,
   hasRole,
   isOwner,
   publicUserPayload,
-  SONG_POOL_IDENTITIES,
   USER_IDENTITIES,
   userPayload,
   type UserRow,
@@ -337,7 +335,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         return new Response(body, { status, headers });
       };
       if (current instanceof Response) {
-        const ranged = await rangedFileResponse(request, current.clone());
+        const ranged = await rangedFileResponse(request, current);
         if (ranged) return finish(ranged);
       }
       const accept = request.headers.get("accept-encoding") ?? "";

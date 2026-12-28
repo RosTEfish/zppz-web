@@ -1,9 +1,15 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createWriteStream, statSync } from "node:fs";
+import { Writable } from "node:stream";
 import JSZip from "jszip";
-import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from "@zip.js/zip.js";
+import {
+  BlobReader,
+  configure,
+  Uint8ArrayReader,
+  ZipFS,
+  ZipWriter,
+  type ZipDirectoryEntryExportOptions,
+} from "@zip.js/zip.js";
 import { ApiError } from "../../core/errors.ts";
 
 export const DOWNLOAD_HEADERS = {
@@ -14,6 +20,10 @@ export const DOWNLOAD_HEADERS = {
 export const DOWNLOAD_TOKEN_PATTERN = /^[a-f0-9]{32}$/;
 export const DOWNLOAD_COOKIE_PREFIX = "zppz_download_";
 export const DOWNLOAD_CONFIRMATION_SECONDS = 300;
+export const MAX_BATCH_FILES = 500;
+export const MAX_BATCH_SOURCE_BYTES = 10 * 1024 * 1024 * 1024;
+
+configure({ useWebWorkers: false });
 
 export function safeDownloadName(value: string, fallback: string): string {
   const cleaned = value.replace(/[\\/:*?"<>|\x00-\x1f]+/g, "_").replace(/^[ .]+|[ .]+$/g, "");
@@ -99,27 +109,107 @@ export async function buildZip(entries: ZipEntry[]): Promise<Buffer> {
   return Buffer.from(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", platform: "UNIX" }));
 }
 
-/** Outer batch archives follow zipstream: data descriptors, UTF-8 names, no Unicode path extra field. */
-export async function buildStreamingZip(entries: ZipEntry[]): Promise<Buffer> {
-  const writer = new ZipWriter(new Uint8ArrayWriter(), {
+export type FileZipEntry = { name: string; stored?: boolean; unixPermissions?: number } & ({ path: string; data?: undefined } | { data: Uint8Array; path?: undefined });
+
+/** Write a ZIP archive to disk, streaming each member from its source file. */
+export async function writeZipFile(target: string, entries: FileZipEntry[]): Promise<void> {
+  const output = createWriteStream(target);
+  const writer = new ZipWriter(
+    Writable.toWeb(output) as WritableStream<Uint8Array>,
+    { dataDescriptor: true, extendedTimestamp: false, versionMadeBy: 0x0314, lastModDate: new Date() },
+  );
+  try {
+    for (const entry of entries) {
+      const reader = entry.path != null ? new BlobReader(Bun.file(entry.path)) : new Uint8ArrayReader(entry.data!);
+      await writer.add(entry.name, reader, {
+        level: entry.stored === false ? 6 : 0,
+        externalFileAttributes: ((entry.unixPermissions ?? 0o100644) << 16) >>> 0,
+      });
+    }
+    await writer.close();
+  } catch (error) {
+    output.destroy();
+    throw error;
+  }
+}
+
+export type BatchZipEntry = { name: string; path: string };
+
+export type PreparedZip = { fileName: string; fileSize: number; response(): Response; cleanup(): void };
+
+function once(fn: () => void): () => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    fn();
+  };
+}
+
+function streamWithCleanup(source: ReadableStream<Uint8Array>, cleanup: () => void): ReadableStream<Uint8Array> {
+  const reader = source.getReader();
+  const finish = once(cleanup);
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            finish();
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        } catch (error) {
+          finish();
+          controller.error(error);
+        }
+      },
+      async cancel(reason) {
+        try {
+          await reader.cancel(reason);
+        } finally {
+          finish();
+        }
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
+/** Outer batch archive: stored members streamed from disk. The size is known up front for metadata responses. */
+export async function prepareStreamingZip(entries: BatchZipEntry[], fileName: string, report: string, cleanup: () => void): Promise<PreparedZip> {
+  const zip = new ZipFS();
+  for (const entry of entries) {
+    zip.addBlob(entry.name, Bun.file(entry.path), { unixMode: 0o100644 });
+  }
+  if (report) zip.addUint8Array("_下载报告.txt", Buffer.from(report), { externalFileAttributes: 25165824 });
+  const options: ZipDirectoryEntryExportOptions = {
+    level: 0,
+    bufferedWrite: false,
     dataDescriptor: true,
     extendedTimestamp: false,
     versionMadeBy: 0x0314,
-  });
-  const stamp = new Date();
-  for (const entry of entries) {
-    const stored = entry.stored !== false;
-    await writer.add(entry.name, new Uint8ArrayReader(entry.data), {
-      level: stored ? 0 : undefined,
-      dataDescriptor: true,
-      extendedTimestamp: false,
-      ...(entry.externalAttr != null ? { externalFileAttributes: entry.externalAttr } : { unixMode: entry.unixPermissions ?? 0o100644 }),
-      version: 20,
-      versionMadeBy: 0x0314,
-      lastModDate: stamp,
-    });
-  }
-  return Buffer.from(await writer.close());
+    lastModDate: new Date(),
+  };
+  const fileSize = await zip.getExportedSize(options);
+  return {
+    fileName,
+    fileSize,
+    cleanup,
+    response() {
+      const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+      zip.exportWritable(writable, options).catch((error) => writable.abort(error).catch(() => undefined));
+      return new Response(streamWithCleanup(readable, cleanup), {
+        headers: {
+          ...DOWNLOAD_HEADERS,
+          "content-type": "application/zip",
+          "Content-Disposition": contentDisposition(fileName),
+          "Content-Length": String(fileSize),
+        },
+      });
+    },
+  };
 }
 
 function pythonMtimeSeconds(mtimeNs: bigint): number {
@@ -143,37 +233,26 @@ export function fileStatHeaders(path: string): Record<string, string> {
   };
 }
 
-export function zipResponse(bytes: Buffer, fileName: string, disposition: "stream" | "file" = "stream"): Response {
-  if (disposition === "file") return generatedFileResponse(bytes, fileName);
-  const headers: Record<string, string> = {
-    ...DOWNLOAD_HEADERS,
-    "content-type": "application/zip",
-    "Content-Disposition": contentDisposition(fileName),
-    "Content-Length": String(bytes.length),
-  };
-  return new Response(bytes, { headers });
-}
+const TEMP_FILE_RETENTION_MS = 60_000;
 
-function generatedFileResponse(bytes: Buffer, fileName: string): Response {
-  const dir = mkdtempSync(join(tmpdir(), "zppz-chart-zip-"));
-  const path = join(dir, "chart.zip");
-  try {
-    writeFileSync(path, bytes);
-    const headers: Record<string, string> = {
+/**
+ * Serve a temporary ZIP as a native file body: Bun drops Content-Length for JavaScript streams.
+ * The response keeps its own descriptor, so removing the file while it is being sent is safe.
+ */
+export function tempFileDownloadResponse(path: string, fileName: string, cleanup: () => void): Response {
+  setTimeout(cleanup, TEMP_FILE_RETENTION_MS).unref();
+  return new Response(Bun.file(path), {
+    headers: {
       ...DOWNLOAD_HEADERS,
       ...fileStatHeaders(path),
       "content-type": "application/zip",
       "Content-Disposition": fileDownloadDisposition(fileName),
-    };
-    return new Response(bytes, { headers });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+    },
+  });
 }
 
 export function fileDownloadResponse(path: string, fileName: string): Response {
-  const bytes = readFileSync(path);
-  return new Response(bytes, {
+  return new Response(Bun.file(path), {
     headers: {
       ...DOWNLOAD_HEADERS,
       ...fileStatHeaders(path),
@@ -181,6 +260,10 @@ export function fileDownloadResponse(path: string, fileName: string): Response {
       "Content-Disposition": fileDownloadDisposition(fileName),
     },
   });
+}
+
+export function redirectDownload(url: string): Response {
+  return new Response(null, { status: 307, headers: { location: url, "cache-control": "private, no-store" } });
 }
 
 export async function rangedFileResponse(request: Request, response: Response): Promise<Response | null> {
