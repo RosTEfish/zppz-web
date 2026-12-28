@@ -10,7 +10,7 @@ import { migrateExtractedCharts } from "../src/modules/storage/chartMigration.ts
 import { MAX_BATCH_FILES } from "../src/modules/storage/downloads.ts";
 import { getObjectStore } from "../src/modules/storage/objectStorage.ts";
 import { processNextJob } from "../src/modules/submissions/processing.ts";
-import { addSong, call, chartZip, loginAdmin, register, setPhase, setup, teardown, uploadThroughIntent, useFakeR2, type FakeObjectStore } from "./helpers.ts";
+import { addSong, call, chartZip, createIntent, loginAdmin, register, setPhase, setup, teardown, uploadThroughIntent, useFakeR2, type FakeObjectStore } from "./helpers.ts";
 
 afterEach(teardown);
 
@@ -207,11 +207,20 @@ describe("downloads", () => {
     expect(Object.keys(zip.files).sort()).toEqual(["folder/bg.png", "folder/maidata.txt", "folder/pv.mp4", "folder/track.mp3"]);
   });
 
-  test("a running server sends chart ZIPs with their length and streams batches", async () => {
-    const { app, row, cookie } = await submitted();
+  test("a running server accepts uploads, sends chart ZIPs with their length and streams batches", async () => {
+    const { app, db, row, cookie } = await submitted();
     app.listen({ port: 0, hostname: "127.0.0.1" });
     try {
       const base = `http://127.0.0.1:${app.server!.port}`;
+      const payload = await chartZip("Socket");
+      const created = await createIntent(app, cookie, payload, { submission_id: row.id });
+      const intent = (await created.json()) as { id: string; upload_url: string };
+      const sent = await fetch(`${base}${intent.upload_url}`, { method: "PUT", headers: { cookie, "content-type": "application/zip" }, body: new Uint8Array(payload) });
+      expect(sent.status).toBe(204);
+      expect((await fetch(`${base}/api/v1/submissions/upload-intents/${intent.id}/complete`, { method: "POST", headers: { cookie } })).status).toBe(200);
+      await processNextJob();
+      expect(getRow(db, "SELECT title FROM guess_charts")!.title).toBe("Socket");
+
       const single = await fetch(`${base}/api/v1/submissions/${row.id}/download`, { headers: { cookie } });
       const bytes = await single.arrayBuffer();
       expect(Number(single.headers.get("content-length"))).toBe(bytes.byteLength);
