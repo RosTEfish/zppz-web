@@ -19,7 +19,7 @@ while (!stopping) {
     nextScan = now + getSettings().webhookScanIntervalSeconds * 1000;
   }
   if (now >= nextCleanup) {
-    cleanupExpiredAssets();
+    await cleanupExpiredAssets();
     nextCleanup = now + 3600_000;
   }
   if (!(await processNextDelivery())) await Bun.sleep(250);

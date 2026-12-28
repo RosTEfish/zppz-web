@@ -44,6 +44,26 @@ function authorCandidates(db: Database, eventId: number): Row[] {
   );
 }
 
+/** Replace the event's candidate list. Display names must be unique among all active participants, listed or not. */
+export function saveAuthorCandidates(db: Database, rows: Array<{ user_id: number; display_id?: string }>): number {
+  const displayNames = new Map(rows.map((row) => [row.user_id, (row.display_id ?? "").trim()]));
+  if (displayNames.size !== rows.length) throw new ApiError(400, "谱师展示 ID 配置不能重复");
+  transaction(db, () => {
+    const eligible = allRows(db, "SELECT id, user_code FROM users WHERE identity = 'participant' AND is_active = 1");
+    const eligibleIds = new Set(eligible.map((user) => user.id));
+    if (rows.some((row) => !eligibleIds.has(row.user_id))) throw new ApiError(400, "账号不在当前启用的观众或参赛者中");
+    if (new Set(eligible.map((user) => displayNames.get(Number(user.id)) || user.user_code)).size !== eligible.length) throw new ApiError(400, "谱师展示 ID 不能重复");
+    const eventId = currentEventId(db);
+    const now = utcNowSqlite();
+    db.query("DELETE FROM guess_author_candidates WHERE event_id = ?").run(eventId);
+    for (const [userId, displayId] of displayNames) {
+      db.query("INSERT INTO guess_author_candidates (event_id, user_id, display_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(eventId, userId, displayId, now, now);
+    }
+    recordSources(db, "guess.state", ["GuessAuthorCandidate"]);
+  });
+  return rows.length;
+}
+
 export function designerGuessOverview(db: Database, user: UserRow | null) {
   const status = getPhaseStatus(db);
   // Hidden normal chart IDs are part of the embargo too.

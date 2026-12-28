@@ -8,6 +8,7 @@ import { ensureRoles, setUserRoles } from "../core/session.ts";
 import { utcNowSqlite } from "../core/time.ts";
 import { migrate } from "./migrate.ts";
 import { createBanImport } from "../modules/banlist/service.ts";
+import { seedPublicationBaseline } from "../modules/webhooks/service.ts";
 import { syncBundledAssets } from "../modules/assets/sync.ts";
 
 export async function seedDefaults(db: Database): Promise<void> {
@@ -99,15 +100,6 @@ function syncPermissionsFile(db: Database, roles: Record<string, { id: number; n
       );
     }
   }
-}
-
-export function seedPublicationBaseline(db: Database): void {
-  const existing = db.query("SELECT id FROM webhook_system_states WHERE id = 1").get();
-  if (existing) return;
-  const now = utcNowSqlite();
-  db.query(
-    "INSERT INTO webhook_system_states (id, baseline_completed_at, last_publication_scan_at, last_visibility_key, created_at, updated_at) VALUES (1, ?, NULL, NULL, ?, ?)",
-  ).run(now, now, now);
 }
 
 export async function prepareDatabase(db: Database): Promise<void> {

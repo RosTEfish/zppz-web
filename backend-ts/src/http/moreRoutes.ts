@@ -21,6 +21,7 @@ import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { chartPreviewManifest, manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { currentEventId, fileResponse, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
 import { adminBatchDownload, adminBatchMetadata, archiveBatchDownload, archiveBatchMetadata, archiveChartDownload, archiveChartMetadata, serializeChart, submissionDownload, submissionDownloadMetadata } from "./remaining.ts";
+import { saveAuthorCandidates } from "../modules/guessGame/service.ts";
 import { buildGuessDetails, buildGuessStats } from "../modules/guessGame/stats.ts";
 import { userPayload } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
@@ -515,7 +516,7 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const user = loadUserWithRoles(db, row.id)!;
       const songCount = (db.query("SELECT COUNT(*) AS n FROM songs WHERE event_id = ? AND submitted_by_id = ?").get(eventId, row.id) as { n: number }).n;
       const current = selected.get(row.id);
-      return { user: userPayload(user), song_count: songCount, selected: Boolean(current), display_id: current ? String(current.display_id || user.user_code) : user.user_code };
+      return { user: userPayload(user), song_count: songCount, selected: Boolean(current), display_id: String(current?.display_id ?? "").trim() || user.user_code };
     });
   })
   .put(
@@ -523,17 +524,10 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
     ({ request, body }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
-      const rows = Array.isArray(body.rows) ? body.rows : [];
-      const eventId = currentEventId(db);
-      db.query("DELETE FROM guess_author_candidates WHERE event_id = ?").run(eventId);
-      const now = utcNowSqlite();
-      for (const row of rows) {
-        db.query("INSERT INTO guess_author_candidates (event_id, user_id, display_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").run(eventId, Number(row.user_id), String(row.display_id ?? ""), now, now);
-      }
-      recordSources(db, "guess.state", ["GuessAuthorCandidate"]);
-      return { message: `已保存 ${rows.length} 位谱师的展示 ID`, count: rows.length };
+      const count = saveAuthorCandidates(db, body.rows);
+      return { message: `已保存 ${count} 位谱师的展示 ID`, count };
     },
-    { body: t.Object({ rows: t.Array(t.Object({ user_id: t.Numeric(), display_id: t.Optional(t.String({ maxLength: 64 })) })) }) },
+    { body: t.Object({ rows: t.Array(t.Object({ user_id: t.Integer(), display_id: t.Optional(t.String({ maxLength: 64 })) })) }) },
   )
   .get(
     "/api/v1/admin/guess-game/stats",

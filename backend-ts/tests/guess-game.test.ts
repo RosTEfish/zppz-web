@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import sharp from "sharp";
+import { getSettings } from "../src/core/config.ts";
 import { utcNowSqlite } from "../src/core/time.ts";
 import { getRow } from "../src/db/client.ts";
-import { call, register, setPhase, setup, teardown, type App } from "./helpers.ts";
+import { call, loginAdmin, register, setPhase, setup, teardown, type App } from "./helpers.ts";
 
 afterEach(teardown);
 
@@ -186,4 +190,54 @@ describe("author guesses", () => {
     expect((await json(app, "GET", "/designer-guesses")).body).toEqual({ can_guess: false, candidates: [], states: [] });
     expect((await json(app, "GET", `/charts/${chart}/author-guess`)).body).toEqual({ can_guess: false, candidates: [], my_guess_user_id: null });
   });
+});
+
+test("covers of hidden charts and other events are not served", async () => {
+  const { app, db } = await setup();
+  const dir = join(getSettings().assetsDir, "guess-covers");
+  mkdirSync(dir, { recursive: true });
+  await sharp({ create: { width: 8, height: 8, channels: 3, background: "#2374d8" } }).toFile(join(dir, "cover.png"));
+  const normal = addChart(db, "normal");
+  const j = addChart(db, "j");
+  const foreign = addChart(db, "j", { eventId: addOtherEvent(db) });
+  db.query("UPDATE guess_charts SET cover_path = '/api/v1/assets/guess-covers/cover.png'").run();
+  const bare = addChart(db, "j");
+  const statuses = async (chart: number) => [(await call(app, "GET", `${BASE}/charts/${chart}/cover`)).status, (await call(app, "GET", `${BASE}/charts/${chart}/cover-thumb`)).status];
+
+  setPhase(db, "submission_1");
+  expect(await statuses(normal)).toEqual([404, 404]);
+  expect(await statuses(j)).toEqual([200, 200]);
+  setPhase(db, "guess");
+  expect(await statuses(normal)).toEqual([200, 200]);
+  expect(await statuses(foreign)).toEqual([404, 404]);
+  expect(await statuses(bare)).toEqual([404, 404]);
+});
+
+test("the author candidate list refuses duplicates and ineligible accounts", async () => {
+  const { app, db } = await setup();
+  for (const code of ["alice", "bob", "gone"]) await register(app, code);
+  await register(app, "viewer", "audience");
+  const admin = await loginAdmin(app);
+  const [alice, bob, gone, viewer] = ["alice", "bob", "gone", "viewer"].map((code) => userId(db, code)) as [number, number, number, number];
+  db.query("UPDATE users SET is_active = 0 WHERE id = ?").run(gone);
+  const save = async (rows: unknown[], cookie = admin) => {
+    const response = await call(app, "PUT", "/api/v1/admin/guess-game/author-candidates", { cookie, json: { rows } });
+    return { status: response.status, detail: ((await response.json()) as { detail?: string }).detail };
+  };
+  const stored = () => db.query("SELECT user_id, display_id FROM guess_author_candidates ORDER BY user_id").all();
+
+  expect((await save([{ user_id: alice, display_id: " A " }, { user_id: bob }])).status).toBe(200);
+  const saved = [{ user_id: alice, display_id: "A" }, { user_id: bob, display_id: "" }];
+  expect(stored()).toEqual(saved);
+
+  expect(await save([{ user_id: alice }, { user_id: alice, display_id: "B" }])).toEqual({ status: 400, detail: "谱师展示 ID 配置不能重复" });
+  for (const id of [gone, viewer, 9999]) expect(await save([{ user_id: id }])).toEqual({ status: 400, detail: "账号不在当前启用的观众或参赛者中" });
+  expect(await save([{ user_id: alice, display_id: "X" }, { user_id: bob, display_id: " X " }])).toEqual({ status: 400, detail: "谱师展示 ID 不能重复" });
+  // "bob" is another participant's account name, even though bob is not on this list.
+  expect(await save([{ user_id: alice, display_id: "bob" }])).toEqual({ status: 400, detail: "谱师展示 ID 不能重复" });
+  expect((await save([], await register(app, "carol"))).status).toBe(403);
+  expect(stored()).toEqual(saved);
+
+  expect((await save([])).status).toBe(200);
+  expect(stored()).toEqual([]);
 });

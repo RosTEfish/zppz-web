@@ -10,7 +10,7 @@ import { resetAllData } from "../modules/admin/reset.ts";
 import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { phaseSchedule } from "./helpers.ts";
 import { getSettings } from "../core/config.ts";
-import { getDb, getRow } from "../db/client.ts";
+import { getDb, getRow, type Row } from "../db/client.ts";
 import { can, getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { checkSong, createBanImport, enforceQueryRateLimit, enforceSongAllowed, normalizeText, publishBanImport, searchBanEntries, serializeImport, serializePreview } from "../modules/banlist/service.ts";
@@ -27,6 +27,7 @@ import { authorGuessState, designerGuessOverview, setAuthorGuess, visibleChart }
 import { chartPreviewManifest, manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { parseLocalAssetToken } from "../modules/preview/tokens.ts";
 import {
+  activeIntegration,
   cancelSubscription,
   createIntegration,
   createTestDelivery,
@@ -34,9 +35,10 @@ import {
   integrationFromRequest,
   integrationPayload,
   retryFailedDeliveries,
+  revokeIntegration,
   rotateIntegration,
   upsertEndpoint,
-  validateAssetSignature,
+  webhookAssetResponse,
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
 import { chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, serializePublicChart, submissionDownload } from "./remaining.ts";
@@ -53,6 +55,12 @@ function gone(): never {
 function requestOrigin(request: Request): string {
   const url = new URL(request.url);
   return `${url.protocol}//${url.host}`;
+}
+
+function chartCoverFile(chart: Row): string {
+  const file = resolve(getSettings().assetsDir, "guess-covers", basename(String(chart.cover_path)));
+  if (!/\.(png|jpe?g|webp)$/i.test(file) || !existsSync(file)) throw new ApiError(404, "谱面封面不存在");
+  return file;
 }
 
 export const remainingRoutes = new Elysia({ name: "remaining-routes" })
@@ -353,10 +361,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/guess-game/charts/:chart_id/cover",
     ({ params }) => {
       const db = getDb();
-      const chart = db.query("SELECT * FROM guess_charts WHERE id = ?").get(Number(params.chart_id)) as Record<string, unknown> | null;
-      if (!chart?.cover_path) throw new ApiError(404, "谱面封面不存在");
-      const file = resolve(getSettings().assetsDir, "guess-covers", basename(String(chart.cover_path)));
-      if (!existsSync(file)) throw new ApiError(404, "谱面封面不存在");
+      const file = chartCoverFile(visibleChart(db, params.chart_id));
       return fileResponse(file, { "cache-control": "public, max-age=31536000, immutable", "content-encoding": "identity" });
     },
     { params: chartIdParam },
@@ -365,10 +370,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/guess-game/charts/:chart_id/cover-thumb",
     async ({ params }) => {
       const db = getDb();
-      const chart = db.query("SELECT * FROM guess_charts WHERE id = ?").get(Number(params.chart_id)) as Record<string, unknown> | null;
-      if (!chart?.cover_path) throw new ApiError(404, "谱面封面不存在");
-      const file = resolve(getSettings().assetsDir, "guess-covers", basename(String(chart.cover_path)));
-      if (!existsSync(file)) throw new ApiError(404, "谱面封面不存在");
+      const file = chartCoverFile(visibleChart(db, params.chart_id));
       const thumb = await ensureCoverThumbnail(file);
       return fileResponse(thumb || file, { "cache-control": "public, max-age=31536000, immutable", "content-encoding": "identity" });
     },
@@ -801,8 +803,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, params }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["owner"]);
-      const integration = db.query("SELECT * FROM webhook_integrations WHERE id = ? AND is_active = 1").get(params.integration_id) as Record<string, unknown> | null;
-      if (!integration) throw new ApiError(404, "Webhook integration not found");
+      const integration = activeIntegration(db, params.integration_id);
       const rotated = rotateIntegration(db, integration);
       return { integration_id: integration.id, integration_token: rotated.token, webhook_secret: rotated.secret };
     },
@@ -813,8 +814,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, params, set }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["owner"]);
-      const integration = db.query("SELECT * FROM webhook_integrations WHERE id = ? AND is_active = 1").get(params.integration_id) as Record<string, unknown> | null;
-      if (!integration) throw new ApiError(404, "Webhook integration not found");
+      const integration = activeIntegration(db, params.integration_id);
       set.status = 202;
       return { event_id: createTestDelivery(db, integration).id, status: "queued" };
     },
@@ -825,8 +825,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, params }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["owner"]);
-      const integration = db.query("SELECT * FROM webhook_integrations WHERE id = ? AND is_active = 1").get(params.integration_id) as Record<string, unknown> | null;
-      if (!integration) throw new ApiError(404, "Webhook integration not found");
+      const integration = activeIntegration(db, params.integration_id);
       const retried = retryFailedDeliveries(db, integration);
       return { message: `Queued ${retried} failed deliveries`, retried };
     },
@@ -837,21 +836,24 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, params, set }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["owner"]);
-      db.query("UPDATE webhook_integrations SET is_active=0, revoked_at=?, updated_at=? WHERE id=?").run(utcNowSqlite(), utcNowSqlite(), params.integration_id);
+      revokeIntegration(db, activeIntegration(db, params.integration_id));
       set.status = 204;
     },
     { params: t.Object({ integration_id: t.String() }) },
   )
   .put(
     "/api/v1/integrations/webhook-subscription",
-    ({ request, body }) => {
+    async ({ request, body }) => {
       const db = getDb();
-      const integration = integrationFromRequest(request, db);
-      const endpoint = upsertEndpoint(db, integration, body.callback_url, Array.isArray(body.events) ? body.events.map(String) : [], Number(body.schema_version ?? 1));
-      db.query("UPDATE webhook_endpoints SET status='active', verified_at=?, activated_at=?, updated_at=? WHERE id=?").run(utcNowSqlite(), utcNowSqlite(), utcNowSqlite(), endpoint.id);
-      return endpointPayload(db.query("SELECT * FROM webhook_endpoints WHERE id = ?").get(endpoint.id as string) as Record<string, unknown>);
+      return endpointPayload(await upsertEndpoint(db, integrationFromRequest(request, db), body.callback_url, body.events, body.schema_version ?? 1));
     },
-    { body: t.Object({ callback_url: t.String({ minLength: 1, maxLength: 1000 }), events: t.Array(t.String(), { minItems: 1, maxItems: 2 }), schema_version: t.Optional(t.Numeric()) }) },
+    {
+      body: t.Object({
+        callback_url: t.String({ minLength: 1, maxLength: 1000 }),
+        events: t.Array(t.Union([t.Literal("chart.published"), t.Literal("chart.updated")]), { minItems: 1, maxItems: 2 }),
+        schema_version: t.Optional(t.Literal(1)),
+      }),
+    },
   )
   .get("/api/v1/integrations/webhook-subscription", ({ request }) => {
     const db = getDb();
@@ -872,17 +874,10 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   })
   .get(
     "/api/v1/integrations/webhook-assets/:asset_id",
-    async ({ params, query }) => {
-      const db = getDb();
-      validateAssetSignature(params.asset_id, query.endpoint ?? "", Number(query.expires), query.signature ?? "");
-      const asset = db.query("SELECT * FROM webhook_event_assets WHERE id = ?").get(params.asset_id) as Record<string, unknown> | null;
-      if (!asset) throw new ApiError(404, "Webhook cover asset not found");
-      const bytes = await getObjectStore().getBytes(String(asset.object_key));
-      return new Response(bytes, { headers: { "content-type": String(asset.content_type), "cache-control": "private, max-age=3600", "content-encoding": "identity" } });
-    },
+    ({ params, query }) => webhookAssetResponse(getDb(), params.asset_id, query.endpoint, query.expires, query.signature),
     {
       params: t.Object({ asset_id: t.String() }),
-      query: t.Object({ endpoint: t.Optional(t.String()), expires: t.Optional(t.Numeric()), signature: t.Optional(t.String()) }),
+      query: t.Object({ endpoint: t.String({ minLength: 32, maxLength: 32 }), expires: t.Numeric({ exclusiveMinimum: 0 }), signature: t.String({ minLength: 64, maxLength: 64 }) }),
     },
   )
   .put(

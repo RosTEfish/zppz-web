@@ -12,7 +12,6 @@ import { buildZip } from "../src/modules/storage/downloads.ts";
 import { mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { jsonDecodeOffset } from "../src/http/jsonOffset.ts";
 import { verifyPassword } from "../src/core/password.ts";
-import { materializePublicationEvents } from "../src/modules/webhooks/service.ts";
 import { getSettings } from "../src/core/config.ts";
 
 async function withApp() {
@@ -553,26 +552,6 @@ describe("python parity contracts", () => {
       }),
     );
     expect(relogin.status).toBe(200);
-  });
-
-  test("webhook publication snapshots the first stored cover", async () => {
-    const { db } = await withApp();
-    const coverDir = `${getSettings().assetsDir}/guess-covers`;
-    mkdirSync(coverDir, { recursive: true });
-    writeFileSync(`${coverDir}/j-cover.png`, pngCover());
-    const eventId = (db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number }).id;
-    const now = "2026-01-02 03:04:05.000000";
-    db.query(
-      `INSERT INTO guess_charts (event_id, title, author, designer, level, lane, guess_group_key, source_submission_type, source_submission_id, source_level_slot, cover_path, storage_path, is_self_selected, plays, created_at, updated_at)
-       VALUES (?, 'Webhook Song', 'Artist', 'Designer', '13', 'j', 'webhook||artist', 'j', 1, '4', '/api/v1/assets/guess-covers/j-cover.png', 'events/1/j.zip', 0, 0, ?, ?)`,
-    ).run(eventId, now, now);
-    expect(await materializePublicationEvents()).toBe(1);
-    const asset = db.query("SELECT content_type, width, height FROM webhook_event_assets").get() as {
-      content_type: string;
-      width: number;
-      height: number;
-    } | null;
-    expect(asset).toEqual({ content_type: "image/png", width: 1, height: 1 });
   });
 
   test("damaged mp3 uploads are rejected and valid CBR duration matches Python", async () => {

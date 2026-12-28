@@ -95,7 +95,8 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 
 ## Remaining differences before cutover
 
-- Webhook delivery, `BACKEND_RUNTIME=bun` deployment, worker shutdown and `domain_events` pruning, SSE disconnect handling, cover image visibility, checks on the admin author-candidate list, and error logging still need work.
+- `BACKEND_RUNTIME=bun` deployment, worker shutdown and `domain_events` pruning, SSE disconnect handling, and error logging still need work.
+- Webhook fingerprints, signatures and cover URLs equal the ones Python creates, so switching runtimes does not announce charts again. Callback checks are stricter than Python: carrier-grade NAT addresses (`100.64.0.0/10`) are refused too.
 - Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
