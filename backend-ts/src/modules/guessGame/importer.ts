@@ -115,6 +115,7 @@ function listSafeArchiveMembers(path: string): ListedMember[] {
   } catch (error) {
     throw sevenzipError(error, suffix);
   }
+  if (listed.filter((item) => !item.isDirectory).length > MAX_ARCHIVE_ENTRIES) throw new ArchiveParseError(`压缩包文件数量不能超过 ${MAX_ARCHIVE_ENTRIES}`);
   const members: ListedMember[] = [];
   const seen = new Set<string>();
   let total = 0;

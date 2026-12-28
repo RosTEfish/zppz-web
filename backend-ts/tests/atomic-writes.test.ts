@@ -113,6 +113,7 @@ describe("a failed write leaves nothing behind", () => {
   });
 
   test("draws and swaps", async () => {
+    db.query("UPDATE event_settings SET participant_song_limit = 0, audience_song_limit = 0").run();
     setPhase(db, "submission_1");
     await expectRollback(domainEvent, () => call(app, "POST", "/api/v1/admin/draw", { cookie: admin }));
 

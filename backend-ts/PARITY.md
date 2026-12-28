@@ -31,6 +31,7 @@ over handwritten copies of those strings.
 - `manage` set-owner, storage-check, preview-check, worker-check, worker-recover, migrate-extracted-charts
 - `prepare` seeds the Ban list and fills in missing guess chart metadata. It leaves a Ban list imported by an administrator in place, stops the deployment if the bundled workbook cannot be imported, and drains queued storage deletions. Both backends parse the bundled workbook to the same 168 entries.
 - Saving the phase schedule rejects duplicate, inverted and overlapping windows with 422, keeps phase row ids, and moves the window of an open swap round in the same transaction. Editing the event while submissions are open checks that the song pool is complete.
+- The global draw requires a complete song pool, repairs a partial allocation and keeps the replaced rows, and runs once registration has closed even when the schedule has no guess phase. A redraw is refused after the first submission. Stage2 rolls refuse a closed window, and returned songs are not treated as a missing allocation.
 - Unexpected errors are logged with their stack. With `SENTRY_DSN` set, the server and both workers report through `@sentry/bun`, which is loaded only then. Slow requests and `contest_signals` are logged, and `/api/v1/admin/metrics` uses the names in the main README.
 - Bundled asset sync, including background WebP conversion and cover thumbnails
 - Guess and archive chart downloads, including public versus original ZIP contents and Python download names
@@ -101,13 +102,12 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 ## Remaining differences before cutover
 
 - `BACKEND_RUNTIME=bun` was rehearsed only with stand-ins for sudo and systemd, not on a real host.
-- The global draw does not check that the song pool is complete, returns 409 for a partial allocation that Python repairs, and does not run automatically when the schedule has no guess phase (Python then runs it until the last scheduled phase ends).
 - Webhook fingerprints, signatures and cover URLs equal the ones Python creates, so switching runtimes does not announce charts again. Callback checks are stricter than Python: carrier-grade NAT addresses (`100.64.0.0/10`) are refused too.
 - Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
 - OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
-- Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, upload intents, the submission worker, previews and downloads against a fake R2 store, server startup, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
+- Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, upload intents, the submission worker, the global draw, Stage2 swaps, zip/7z/rar safety checks, previews and downloads against a fake R2 store, server startup, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
 - Webhook publication snapshots the first stored guess cover. Charts without a stored cover still publish `cover: null`.
 
 Cosmetic differences that no longer need matching work include Elysia cookie serialization (`Max-Age`/`Path` before `HttpOnly`, `SameSite=Lax`, unquoted logout value, epoch logout `Expires`), Vary token order, Starlette ETag formatting, omitted `server: uvicorn`, JSZip inner version fields, gzip compressed length, and Starlette adding `Accept-Encoding` to `Vary` for eligible uncompressed bodies.

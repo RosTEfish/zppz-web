@@ -1,9 +1,9 @@
 import type { Database } from "bun:sqlite";
 import { ApiError } from "../../core/errors.ts";
-import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
+import { formatNaiveJson, parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
 import { transaction } from "../../db/client.ts";
 import { getPhaseStatus } from "../events/phasePolicy.ts";
-import { ensureGlobalDraw } from "../draw/service.ts";
+import { ensureGlobalDraw, shuffle } from "../draw/service.ts";
 import { recordSources } from "../realtime/outbox.ts";
 import { currentEventId, serializeSong } from "../../http/helpers.ts";
 import { loadUserWithRoles } from "../../core/session.ts";
@@ -48,6 +48,22 @@ export function ensureContinuousRound(db: Database, eventId: number) {
   return db.query("SELECT * FROM swap_rounds WHERE event_id = ? ORDER BY id DESC LIMIT 1").get(eventId) as Record<string, unknown>;
 }
 
+function roundEnd(round: Record<string, unknown>): string {
+  return String(round.roll_ends_at || round.ends_at);
+}
+
+function roundIsOpen(round: Record<string, unknown>): boolean {
+  return round.status === "open" && (parseSqliteUtc(roundEnd(round))?.getTime() ?? 0) > Date.now();
+}
+
+function roundTimes(round: Record<string, unknown>) {
+  return {
+    starts_at: formatNaiveJson(String(round.starts_at)),
+    ends_at: formatNaiveJson(roundEnd(round)),
+    finalized_at: formatNaiveJson(round.finalized_at as string | null),
+  };
+}
+
 function assignmentPayload(db: Database, row: Record<string, unknown> | null, includePrivate = false) {
   if (!row) return null;
   const song = db.query("SELECT * FROM songs WHERE id = ?").get(row.song_id as number) as Record<string, unknown>;
@@ -57,7 +73,7 @@ function assignmentPayload(db: Database, row: Record<string, unknown> | null, in
     status: row.status,
     draw_kind: row.draw_kind,
     replaces_assignment_id: row.replaces_assignment_id,
-    created_at: row.created_at,
+    created_at: formatNaiveJson(String(row.created_at)),
   };
   if (includePrivate) {
     const user = loadUserWithRoles(db, Number(row.assigned_to_id));
@@ -75,7 +91,7 @@ function rollPayload(db: Database, request: Record<string, unknown> | null, incl
     id: request.id,
     round_id: request.round_id,
     status: request.status,
-    created_at: request.created_at,
+    created_at: formatNaiveJson(String(request.created_at)),
     items: items.map((item) => ({
       id: item.id,
       position: item.position,
@@ -103,7 +119,7 @@ function rollPayload(db: Database, request: Record<string, unknown> | null, incl
 export function mySwapPayload(db: Database, user: UserRow) {
   const eventId = currentEventId(db);
   const phase = getPhaseStatus(db);
-  if (phase.active_phase === "submission_1" || phase.active_phase === "submission_2" || phase.active_phase === "submission_buffer") {
+  if (phase.capabilities.submission) {
     ensureGlobalDraw(db);
   }
   const round = db
@@ -128,8 +144,7 @@ export function mySwapPayload(db: Database, user: UserRow) {
       }>
     ).map((row) => row.source_song_id),
   );
-  const roundEnd = round ? String(round.roll_ends_at || round.ends_at) : null;
-  const open = !round || (round.status === "open" && Boolean(parseSqliteUtc(roundEnd!) && parseSqliteUtc(roundEnd!)!.getTime() > Date.now()));
+  const open = !round || roundIsOpen(round);
   return {
     is_open: phase.capabilities.swap && open,
     active_phase: phase.active_phase,
@@ -138,10 +153,8 @@ export function mySwapPayload(db: Database, user: UserRow) {
           id: round.id,
           status: round.status,
           round_kind: round.round_kind,
-          starts_at: round.starts_at,
-          ends_at: round.roll_ends_at || round.ends_at,
+          ...roundTimes(round),
           roll_count: requests.length,
-          finalized_at: round.finalized_at,
         }
       : null,
     assignments: active.map((row) => ({
@@ -166,6 +179,7 @@ function roll(db: Database, user: UserRow, assignmentIds: number[], mode: string
   if (!getPhaseStatus(db).capabilities.swap) throw new ApiError(409, "当前不在 Stage2 换曲时间");
   ensureGlobalDraw(db);
   const round = ensureContinuousRound(db, eventId);
+  if (!roundIsOpen(round)) throw new ApiError(409, "Stage2 换曲时间已结束");
   const assignments = assignmentIds.map((id) => db.query("SELECT * FROM draw_assignments WHERE id = ? AND event_id = ? AND assigned_to_id = ? AND status = 'active'").get(id, eventId, user.id) as Record<string, unknown> | null);
   if (assignments.some((row) => !row)) throw new ApiError(409, "部分曲目已失效，请刷新后重试");
   const songIds = assignments.map((row) => Number(row!.song_id));
@@ -193,7 +207,7 @@ function roll(db: Database, user: UserRow, assignmentIds: number[], mode: string
       (song) => !occupied.has(Number(song.id)) && !excluded.has(Number(song.id)) && Number(song.submitted_by_id) !== user.id,
     );
     if (pool.length < assignments.length) throw new ApiError(409, "换曲池中没有足够的新曲目");
-    chosen = [...pool].sort(() => Math.random() - 0.5).slice(0, assignments.length);
+    chosen = shuffle(pool).slice(0, assignments.length);
   }
   const now = utcNowSqlite();
   for (const original of assignments) {
@@ -238,7 +252,9 @@ export function swapAudit(db: Database) {
   const eventId = currentEventId(db);
   const rounds = db.query("SELECT * FROM swap_rounds WHERE event_id = ? ORDER BY round_number DESC, id DESC").all(eventId) as Array<Record<string, unknown>>;
   const current = rounds[0] ?? null;
-  const requests = rounds.flatMap((round) => db.query("SELECT * FROM swap_requests WHERE round_id = ? ORDER BY id DESC").all(round.id as number) as Array<Record<string, unknown>>);
+  const requests = db
+    .query("SELECT swap_requests.* FROM swap_requests JOIN swap_rounds ON swap_rounds.id = swap_requests.round_id WHERE swap_rounds.event_id = ? ORDER BY swap_requests.id DESC")
+    .all(eventId) as Array<Record<string, unknown>>;
   return {
     message: current && current.round_kind === "continuous" ? "连续换曲记录" : "历史换曲记录",
     round: current
@@ -246,10 +262,8 @@ export function swapAudit(db: Database) {
           id: current.id,
           status: current.status,
           round_kind: current.round_kind,
-          starts_at: current.starts_at,
-          ends_at: current.roll_ends_at || current.ends_at,
+          ...roundTimes(current),
           random_seed: current.random_seed,
-          finalized_at: current.finalized_at,
           roll_count: requests.filter((row) => row.status === "completed").length,
         }
       : null,
@@ -257,10 +271,8 @@ export function swapAudit(db: Database) {
       id: round.id,
       status: round.status,
       round_kind: round.round_kind,
-      starts_at: round.starts_at,
-      ends_at: round.roll_ends_at || round.ends_at,
+      ...roundTimes(round),
       random_seed: round.random_seed,
-      finalized_at: round.finalized_at,
       roll_count: (db.query("SELECT COUNT(*) AS n FROM swap_requests WHERE round_id = ? AND status = 'completed'").get(round.id as number) as { n: number }).n,
     })),
     requests: requests.map((request) => rollPayload(db, request, true)),

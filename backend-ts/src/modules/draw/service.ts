@@ -1,32 +1,45 @@
 import type { Database } from "bun:sqlite";
+import { randomInt } from "node:crypto";
 import { ApiError } from "../../core/errors.ts";
 import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
-import { getPhaseStatus } from "../events/phasePolicy.ts";
+import { can, getPhaseStatus } from "../events/phasePolicy.ts";
 import { recordSources } from "../realtime/outbox.ts";
 import { transaction } from "../../db/client.ts";
 import { currentEventId } from "../../http/helpers.ts";
 
 const DRAW_CATEGORIES = ["A", "B", "C"];
 
-function shuffle<T>(items: T[]): T[] {
+export function shuffle<T>(items: T[]): T[] {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = randomInt(i + 1);
     [copy[i], copy[j]] = [copy[j]!, copy[i]!];
   }
   return copy;
 }
 
-export function getDrawResults(db: Database, userId?: number) {
-  const eventId = currentEventId(db);
-  if (userId != null) {
-    return db
-      .query("SELECT * FROM draw_assignments WHERE event_id = ? AND assigned_to_id = ? AND status = 'active' ORDER BY id")
-      .all(eventId, userId) as Array<Record<string, unknown>>;
-  }
-  return db.query("SELECT * FROM draw_assignments WHERE event_id = ? AND status = 'active' ORDER BY id").all(eventId) as Array<
-    Record<string, unknown>
-  >;
+type AssignmentRow = Record<string, unknown>;
+
+/** Active assignments of the event, or of one user. During the submission phases a missing allocation is made first. */
+export function getDrawResults(db: Database, userId?: number): AssignmentRow[] {
+  if (isSubmissionPhase(db)) ensureGlobalDraw(db);
+  const rows = activeAssignments(db, currentEventId(db));
+  return userId == null ? rows : rows.filter((row) => row.assigned_to_id === userId);
+}
+
+function activeAssignments(db: Database, eventId: number): AssignmentRow[] {
+  return db.query("SELECT * FROM draw_assignments WHERE event_id = ? AND status = 'active' ORDER BY id").all(eventId) as AssignmentRow[];
+}
+
+function isSubmissionPhase(db: Database): boolean {
+  return can(getPhaseStatus(db), "submission");
+}
+
+function hasSubmission(db: Database, eventId: number): boolean {
+  return Boolean(
+    db.query("SELECT id FROM submissions WHERE event_id = ? LIMIT 1").get(eventId) ||
+      db.query("SELECT id FROM j_track_submissions WHERE event_id = ? LIMIT 1").get(eventId),
+  );
 }
 
 function hasCompleteAllocation(db: Database, eventId: number): boolean {
@@ -51,41 +64,31 @@ function hasCompleteAllocation(db: Database, eventId: number): boolean {
   return participants.every((row) => counts.get(row.id) === perUser);
 }
 
+/** Registration is over, nobody has submitted, and submissions are open or still to come. */
 function drawIsDue(db: Database, eventId: number): boolean {
-  const phase = getPhaseStatus(db);
-  const registration = db.query("SELECT ends_at FROM event_phases WHERE event_id = ? AND phase = 'registration'").get(eventId) as
-    | { ends_at: string }
-    | null;
-  if (registration) {
-    const ends = parseSqliteUtc(registration.ends_at);
-    if (ends && ends.getTime() > Date.now()) return false;
-  }
-  const hasSubmission =
-    db.query("SELECT id FROM submissions WHERE event_id = ? LIMIT 1").get(eventId) ||
-    db.query("SELECT id FROM j_track_submissions WHERE event_id = ? LIMIT 1").get(eventId);
-  if (hasSubmission) return false;
-  if (phase.active_phase === "submission_1" || phase.active_phase === "submission_2" || phase.active_phase === "submission_buffer") return true;
+  const phases = db.query("SELECT phase, starts_at, ends_at FROM event_phases WHERE event_id = ?").all(eventId) as Array<{ phase: string; starts_at: string; ends_at: string }>;
+  const isFuture = (value: string) => (parseSqliteUtc(value)?.getTime() ?? 0) > Date.now();
+  const registration = phases.find((row) => row.phase === "registration");
+  if (registration && isFuture(registration.ends_at)) return false;
+  if (hasSubmission(db, eventId)) return false;
+  if (isSubmissionPhase(db)) return true;
   const settings = db.query("SELECT phase_mode FROM event_settings WHERE event_id = ?").get(eventId) as { phase_mode: string };
   if (settings.phase_mode !== "auto") return false;
-  const guess = db.query("SELECT starts_at FROM event_phases WHERE event_id = ? AND phase = 'guess'").get(eventId) as { starts_at: string } | null;
-  if (guess) {
-    const starts = parseSqliteUtc(guess.starts_at);
-    return Boolean(starts && starts.getTime() > Date.now());
-  }
-  return false;
+  const guess = phases.find((row) => row.phase === "guess");
+  return guess ? isFuture(guess.starts_at) : phases.some((row) => isFuture(row.ends_at));
 }
 
 /** Reallocates every participant or, on any error, leaves the previous allocation in place. */
-export function runDraw(db: Database, allowRedraw = true) {
+export function runDraw(db: Database, allowRedraw = true): AssignmentRow[] {
   return transaction(db, () => allocate(db, allowRedraw));
 }
 
-function allocate(db: Database, allowRedraw: boolean) {
+function allocate(db: Database, allowRedraw: boolean): AssignmentRow[] {
   const eventId = currentEventId(db);
-  const phase = getPhaseStatus(db);
-  if (allowRedraw && phase.active_phase !== "submission_1") {
-    throw new ApiError(409, "仅投稿一阶段可以重新全局分配");
-  }
+  if (hasSubmission(db, eventId)) throw new ApiError(409, "已有投稿，不能重新全局分配");
+  if (getPhaseStatus(db).active_phase !== "submission_1" && !drawIsDue(db, eventId)) throw new ApiError(409, "全局分配仅允许在投稿阶段开始后执行");
+  const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(eventId) as Record<string, number>;
+  assertSongPoolComplete(db, eventId, { participant: Number(settings.participant_song_limit), audience: Number(settings.audience_song_limit) });
   const participants = db.query("SELECT id FROM users WHERE identity = 'participant' AND is_active = 1 ORDER BY id").all() as Array<{ id: number }>;
   const songs = db
     .query(
@@ -94,13 +97,9 @@ function allocate(db: Database, allowRedraw: boolean) {
     .all(eventId) as Array<Record<string, unknown>>;
   if (!participants.length) throw new ApiError(400, "没有可参与全局分配的选手");
   if (!songs.length) throw new ApiError(400, "曲池为空");
-  const complete = hasCompleteAllocation(db, eventId);
-  if (complete && !allowRedraw) return getDrawResults(db);
-  if (!complete && !allowRedraw && db.query("SELECT id FROM draw_assignments WHERE event_id = ? AND status = 'active' LIMIT 1").get(eventId)) {
-    throw new ApiError(409, "已有不完整分配，请由管理员手动重新全局分配");
-  }
+  if (!allowRedraw && hasCompleteAllocation(db, eventId)) return activeAssignments(db, eventId);
+  // A redraw and the repair of a partial allocation both keep the replaced rows as history.
   db.query("UPDATE draw_assignments SET status = 'returned', updated_at = ? WHERE event_id = ? AND status = 'active'").run(utcNowSqlite(), eventId);
-  const settings = db.query("SELECT * FROM event_settings WHERE event_id = ?").get(eventId) as Record<string, number>;
   const perUser = Math.max(Number(settings.draw_songs_per_participant), 1);
   const slots = participants.flatMap((participant) => Array.from({ length: perUser }, (_, slot) => [participant.id, slot] as const));
   if (songs.length < slots.length) throw new ApiError(409, "曲池曲目数量不足，无法完成全局分配");
@@ -141,17 +140,16 @@ function allocate(db: Database, allowRedraw: boolean) {
     ).run(eventId, userId, slotToSong.get(slotIndex)!, now, now);
   }
   recordSources(db, "draw.reveal", ["DrawAssignment"]);
-  return getDrawResults(db);
+  return activeAssignments(db, eventId);
 }
 
+/** Make the initial allocation, or repair a partial one, once registration has closed. */
 export function ensureGlobalDraw(db: Database): void {
   const eventId = currentEventId(db);
   if (!drawIsDue(db, eventId)) return;
   if (hasCompleteAllocation(db, eventId)) return;
-  const phase = getPhaseStatus(db);
-  if ((phase.active_phase === "submission_2" || phase.active_phase === "submission_buffer") && db.query("SELECT id FROM draw_assignments WHERE event_id = ? AND status = 'active' LIMIT 1").get(eventId)) {
-    return;
-  }
+  // Returning songs without drawing new ones leaves an allocation incomplete on purpose.
+  if (can(getPhaseStatus(db), "swap") && activeAssignments(db, eventId).length) return;
   runDraw(db, false);
 }
 

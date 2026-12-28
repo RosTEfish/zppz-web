@@ -223,8 +223,8 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .get("/api/v1/admin/draw/stats", ({ request }) => {
     const db = getDb();
     requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
-    const eventId = currentEventId(db);
     const rows = getDrawResults(db);
+    const eventId = currentEventId(db);
     const hasSubmission = Boolean(db.query("SELECT id FROM submissions WHERE event_id = ? LIMIT 1").get(eventId) || db.query("SELECT id FROM j_track_submissions WHERE event_id = ? LIMIT 1").get(eventId));
     return {
       assignments: rows.length,
@@ -746,10 +746,9 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     ({ request, body }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const ids = Array.isArray(body.assignment_ids) ? body.assignment_ids.map(Number) : [];
-      return rollForUser(db, user, ids, typeof body.mode === "string" ? body.mode : "return_and_draw");
+      return rollForUser(db, user, body.assignment_ids, body.mode);
     },
-    { body: t.Object({ assignment_ids: t.Array(t.Numeric(), { minItems: 1 }), mode: t.Optional(t.String()) }) },
+    { body: t.Object({ assignment_ids: t.Array(t.Numeric(), { minItems: 1 }), mode: t.Optional(t.Union([t.Literal("return_and_draw"), t.Literal("return_only")])) }) },
   )
   .put("/api/v1/swap/me", () => gone())
   .delete("/api/v1/swap/me", () => gone())

@@ -42,7 +42,7 @@ import {
 } from "../modules/auth/rateLimit.ts";
 import { recordResponse } from "../modules/observability/contestSignals.ts";
 import { reportRequestError } from "../modules/observability/errorTracking.ts";
-import { assertSongPoolComplete } from "../modules/draw/service.ts";
+import { assertSongPoolComplete, getDrawResults } from "../modules/draw/service.ts";
 import { can, getPhaseStatus, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { remainingRoutes } from "./remainingRoutes.ts";
@@ -601,10 +601,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     .get("/api/v1/draw/results", ({ request }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const rows = db
-        .query("SELECT * FROM draw_assignments WHERE assigned_to_id = ? AND status = 'active' ORDER BY id")
-        .all(user.id) as Array<Record<string, unknown>>;
-      return rows.map((row) => {
+      return getDrawResults(db, user.id).map((row) => {
         const song = db.query("SELECT * FROM songs WHERE id = ?").get(row.song_id as number) as Record<string, unknown>;
         return {
           id: row.id,
