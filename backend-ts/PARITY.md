@@ -32,7 +32,7 @@ over handwritten copies of those strings.
 - Banlist workbook seed during prepare
 - Bundled asset sync, including background WebP conversion and cover thumbnails
 - Guess and archive chart downloads, including public versus original ZIP contents and Python download names
-- Local and R2 object storage adapters, signed preview tokens, inner chart ZIP downloads through JSZip, and outer batch ZIP downloads through `@zip.js/zip.js`
+- Local and R2 object storage adapters, signed preview tokens, and chart and batch ZIP downloads written from disk through `@zip.js/zip.js`
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
 - maidata normalization, audio duration via `music-metadata`, and MP3 acceptance via `jamp3` frame and Xing/Info checks that follow mutagen's sync rules, 7z/zip/rar extraction through the official `7z` CLI
 - JSON API responses, including 422 errors, use `Content-Type: application/json`, matching Starlette. Static asset Content-Type values are unchanged.
@@ -95,10 +95,12 @@ Earlier independent-database reads also matched guess charts, archive editions, 
 
 ## Remaining differences before cutover
 
+- Webhook delivery, `BACKEND_RUNTIME=bun` deployment, worker shutdown and `domain_events` pruning, SSE disconnect handling, trusted client IPs, guess comment and vote visibility, and error logging still need work.
+- Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
 - OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
-- Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
+- Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, upload intents, the submission worker, previews and downloads against a fake R2 store, server startup, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
 - Webhook publication snapshots the first stored guess cover. Charts without a stored cover still publish `cover: null`.
 
 Cosmetic differences that no longer need matching work include Elysia cookie serialization (`Max-Age`/`Path` before `HttpOnly`, `SameSite=Lax`, unquoted logout value, epoch logout `Expires`), Vary token order, Starlette ETag formatting, omitted `server: uvicorn`, JSZip inner version fields, gzip compressed length, and Starlette adding `Accept-Encoding` to `Vary` for eligible uncompressed bodies.
@@ -112,7 +114,7 @@ Cosmetic differences that no longer need matching work include Elysia cookie ser
 - Static file serving stays custom so cache headers, gzip skipping, and the SPA fallback match the current frontend hosting behavior. `@elysiajs/static` is not used.
 - Response gzip stays custom so JSON bodies of at least 512 bytes use level 5, matching the current Python responses.
 - Comma-separated download `ids` stay in `parseCsvIds`. That query format is contest-specific, not a TypeBox scalar.
-- Raw upload `PUT` bodies are read as bytes after the intent path param is validated. The size check against the declared intent is business logic.
+- Raw upload `PUT` bodies are streamed to disk after the intent is validated. The size check against the declared intent is business logic.
 - Business checks after schema validation stay in the handlers: identity enums, confirmation phrases, banlist workbook rules, upload size mismatch, and phase gates.
 - FastAPI-style 422 conversion stays custom because Elysia's validation error shape is not the array the frontend reads.
 - Python `casefold`, SQLite timestamp text, the SQL migration runner, auth rate limits, and the SSE protocol stay custom because they preserve existing behavior.
@@ -126,7 +128,7 @@ Cosmetic differences that no longer need matching work include Elysia cookie ser
 - Song create and update treat omitted `song_type` as `"A"`, matching FastAPI `SongCreate`.
 - Stored SQLite timestamps keep their microsecond text when read back. New `created_at` and session-expiry writes use Bun `Temporal` microseconds, matching Python's six-digit text.
 - Deprecated multipart routes stay in the OpenAPI export because main's FastAPI document already includes them.
-- JSZip stores already-compressed media and deflates text. `createFolders: false` keeps directory entries out of download archives, matching Python `zipfile`. Download archives also use local ZIP timestamps. Written members use Unix mode `0644`. Public `maidata.txt` is written the way Python `ZipFile.writestr` does, so its external attribute is `25165824`. JSZip writes those timestamps from UTC getters, so the builder passes a Date whose UTC fields are the local wall time.
+- Chart ZIPs store already-compressed media and deflate text. Directory entries stay out of download archives, matching Python `zipfile`. Download archives also use local ZIP timestamps. Written members use Unix mode `0644`. Public `maidata.txt` is written the way Python `ZipFile.writestr` does, so its external attribute is `25165824`. JSZip writes those timestamps from UTC getters, so the builder passes a Date whose UTC fields are the local wall time.
 - Guess single downloads return the public package and archive single downloads return the original nested package. Batch inner names use `{id}_{title}_{level}_{自选|非自选}_{file}`. Download metadata includes `file_name`, `file_size`, and `files: []`. Guess and archive batch metadata `download_url` values encode commas as `%2C`, matching Python `urlencode`. Locally extracted submission metadata reports the generated original ZIP size, matching `chart_zip_size`.
 - Submission and other `FileResponse` downloads use Starlette's Content-Disposition: `attachment; filename="chart.zip"` for ASCII names, and `filename*=utf-8''...` when the name is not ASCII. Banlist downloads use the same guessed media types as Starlette, including `text/csv; charset=utf-8` for CSV. Batch ZIP downloads keep Python's streaming `filename` plus `filename*` form and ignore `Range`, matching `StreamingResponse`. File responses also send `accept-ranges`, `last-modified`, and `etag`, honor a single or multi byte range, and return Starlette's 400 and 416 range errors. The ETag is MD5 of `str(st_mtime) + "-" + str(st_size)`, including Python's float string for the nanosecond mtime. FastAPI GET routes do not accept HEAD, so those download URLs return 405 with `Allow` set from the first matching route.
 - CORS follows Starlette on ordinary responses as well: every response gets `Vary: Origin`, including error responses from `onError` and when another `Vary` value such as `Cookie` or `Accept-Encoding` is already present. Gzip adds `Accept-Encoding` before CORS appends `Origin`, so a gzipped SPA response is `Accept-Encoding, Origin`. A preflight with an allowed Origin and a disallowed method still returns `Disallowed CORS method` and `Access-Control-Allow-Origin` for that Origin.
