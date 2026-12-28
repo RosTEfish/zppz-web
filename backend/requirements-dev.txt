@@ -1,6 +1,6 @@
 -r requirements.txt
 py7zr==1.1.4
-ruff==0.17.4
+ruff==0.17.8
 pytest-cov==7.1.0
-coverage==7.17.2
+coverage==7.18.0
 
