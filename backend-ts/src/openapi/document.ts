@@ -10,6 +10,11 @@ type OpenApiDoc = {
 
 const catalogPath = resolve(import.meta.dir, "../../openapi.snapshot.json");
 
+/** The FastAPI catalog exactly as Python serves it at /api/v1/openapi.json. */
+export async function openApiCatalogText(): Promise<string> {
+  return Bun.file(catalogPath).text();
+}
+
 function catalogOperations(catalog: OpenApiDoc): Map<string, { path: string; method: string; operation: Record<string, unknown> }> {
   const operations = new Map<string, { path: string; method: string; operation: Record<string, unknown> }>();
   for (const [path, methods] of Object.entries(catalog.paths)) {

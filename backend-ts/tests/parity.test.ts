@@ -1169,6 +1169,77 @@ describe("python parity contracts", () => {
     expect((await app.handle(new Request("http://localhost/api/v1/auth/me", { headers: { cookie: loginCookie } }))).status).toBe(401);
   });
 
+  test("the assets directory returns 404 for GET and HEAD", async () => {
+    const { app } = await withApp();
+    const get = await app.handle(new Request("http://localhost/assets/"));
+    expect(get.status).toBe(404);
+    expect(get.headers.get("content-type")).toBe("application/json");
+    expect(await get.json()).toEqual({ detail: "Not Found" });
+    const head = await app.handle(new Request("http://localhost/assets/", { method: "HEAD" }));
+    expect(head.status).toBe(404);
+    expect(head.headers.get("content-type")).toBe("application/json");
+    expect(await head.text()).toBe("");
+  });
+
+  test("unauthenticated requests without a body return 401 before validation", async () => {
+    const { app } = await withApp();
+    for (const [method, path] of [
+      ["POST", "/api/v1/submissions"],
+      ["POST", "/api/v1/admin/reset"],
+      ["PUT", "/api/v1/auth/me"],
+    ] as Array<[string, string]>) {
+      const response = await app.handle(new Request(`http://localhost${path}`, { method }));
+      expect(response.status).toBe(401);
+      expect(response.headers.get("content-type")).toBe("application/json");
+      expect(await response.json()).toEqual({ detail: "请先登录" });
+    }
+    for (const [method, path] of [
+      ["POST", "/api/v1/admin/reset"],
+      ["PUT", "/api/v1/auth/me"],
+    ] as Array<[string, string]>) {
+      const response = await app.handle(
+        new Request(`http://localhost${path}`, { method, headers: { "content-type": "application/json" }, body: "{}" }),
+      );
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ detail: "请先登录" });
+    }
+
+    const admin = await login(app, "admin", "change-me-please");
+    const reset = await app.handle(new Request("http://localhost/api/v1/admin/reset", { method: "POST", headers: { cookie: admin } }));
+    expect(reset.status).toBe(422);
+    expect(((await reset.json()) as { detail: Array<{ type: string; loc: unknown[]; msg: string; input?: unknown }> }).detail[0]).toMatchObject({
+      type: "missing",
+      loc: ["body"],
+      msg: "Field required",
+      input: null,
+    });
+    const me = await app.handle(new Request("http://localhost/api/v1/auth/me", { method: "PUT", headers: { cookie: admin } }));
+    expect(me.status).toBe(422);
+    expect(((await me.json()) as { detail: Array<{ type: string; loc: unknown[]; msg: string; input?: unknown }> }).detail[0]).toMatchObject({
+      type: "missing",
+      loc: ["body"],
+      msg: "Field required",
+      input: null,
+    });
+    const registered = await app.handle(
+      new Request("http://localhost/api/v1/auth/register", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ user_code: "body-order", qq_id: "10012", password: "secret1", identity: "participant" }),
+      }),
+    );
+    expect(registered.status).toBe(201);
+    const participant = registered.headers.get("set-cookie") ?? "";
+    const submission = await app.handle(new Request("http://localhost/api/v1/submissions", { method: "POST", headers: { cookie: participant } }));
+    expect(submission.status).toBe(422);
+    expect(((await submission.json()) as { detail: Array<{ type: string; loc: unknown[]; msg: string; input?: unknown }> }).detail[0]).toMatchObject({
+      type: "missing",
+      loc: ["body", "file"],
+      msg: "Field required",
+      input: null,
+    });
+  });
+
   test("error responses send Vary Origin", async () => {
     const { app, dir } = await withApp();
     const unauthorized = await app.handle(new Request("http://localhost/api/v1/auth/me"));

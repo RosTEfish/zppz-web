@@ -192,6 +192,44 @@ describe("author guesses", () => {
   });
 });
 
+test("public guess charts include can_preview", async () => {
+  const { app, db } = await setup();
+  const normal = addChart(db, "normal", { submissionId: 101 });
+  const bare = addChart(db, "normal");
+  const admin = addChart(db, "admin", { submissionId: 102 });
+  const exhibition = addChart(db, "exhibition", { submissionId: 103 });
+  setPhase(db, "guess");
+  const listed = (await json(app, "GET", "/charts")).body as Array<{ id: number; can_preview: boolean }>;
+  const byId = new Map(listed.map((row) => [row.id, row.can_preview]));
+  expect(byId.get(normal)).toBe(true);
+  expect(byId.get(bare)).toBe(false);
+  expect(byId.get(admin)).toBe(true);
+  expect(byId.get(exhibition)).toBe(true);
+  expect((await json(app, "GET", `/charts/${normal}`)).body.can_preview).toBe(true);
+  expect((await json(app, "GET", `/charts/${bare}`)).body.can_preview).toBe(false);
+});
+
+test("public guess charts report can_preview false when previews are disabled", async () => {
+  const { app, db } = await setup({ PREVIEW_ENABLED: "false" });
+  const normal = addChart(db, "normal", { submissionId: 201 });
+  setPhase(db, "guess");
+  const listed = (await json(app, "GET", "/charts")).body as Array<{ id: number; can_preview: boolean }>;
+  expect(listed.find((row) => row.id === normal)?.can_preview).toBe(false);
+  expect((await json(app, "GET", `/charts/${normal}`)).body.can_preview).toBe(false);
+});
+
+test("admin guess charts include the computed love vote bucket", async () => {
+  const { app, db } = await setup();
+  const below = addChart(db, "normal", { level: "13", title: "Below" });
+  const atLeast = addChart(db, "normal", { level: "14.5", title: "AtLeast" });
+  const cookie = await loginAdmin(app);
+  const response = await call(app, "GET", "/api/v1/admin/guess-game/charts", { cookie });
+  expect(response.status).toBe(200);
+  const rows = (await response.json()) as Array<{ id: number; love_vote_bucket_auto: string }>;
+  expect(rows.find((row) => row.id === below)?.love_vote_bucket_auto).toBe("below_14");
+  expect(rows.find((row) => row.id === atLeast)?.love_vote_bucket_auto).toBe("at_least_14");
+});
+
 test("covers of hidden charts and other events are not served", async () => {
   const { app, db } = await setup();
   const dir = join(getSettings().assetsDir, "guess-covers");

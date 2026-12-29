@@ -82,10 +82,24 @@ export function serializeChart(db: ReturnType<typeof getDb>, chart: Record<strin
     payload.source_submission_id = chart.source_submission_id;
     payload.storage_path = chart.storage_path;
     payload.cover_path = chart.cover_path;
-    payload.love_vote_bucket_override = chart.love_vote_bucket_override;
+    payload.love_vote_bucket_override =
+      chart.love_vote_bucket_override === "below_14" || chart.love_vote_bucket_override === "at_least_14" ? chart.love_vote_bucket_override : null;
+    payload.love_vote_bucket_auto = loveBucket(String(chart.level));
     delete payload.cover_thumb_path;
   }
   return payload;
+}
+
+export function chartCanPreview(db: Database, chart: Record<string, unknown>): boolean {
+  if (!getSettings().previewEnabled) return false;
+  if (chart.source_submission_id == null) return false;
+  const type = String(chart.source_submission_type ?? "");
+  if (type === "admin" || ["normal", "j", "exhibition"].includes(type)) return true;
+  return Boolean(
+    db
+      .query("SELECT 1 FROM preview_bundles WHERE source_type = 'submission' AND source_id = ? AND status = 'ready' LIMIT 1")
+      .get(Number(chart.source_submission_id)),
+  );
 }
 
 /** Public guess-page payload. Vote totals stay admin-only. */
@@ -105,6 +119,7 @@ export function serializePublicChart(db: Database, chart: Row, userId: number | 
     can_vote: type !== "exhibition" && can(status, "quality_vote"),
     can_comment: true,
     can_author_guess: ["normal", "j"].includes(type) && can(status, "author_guess"),
+    can_preview: chartCanPreview(db, chart),
   };
 }
 

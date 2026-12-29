@@ -39,8 +39,11 @@ over handwritten copies of those strings.
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
 - maidata normalization, including Python's `utf-8-sig`, `utf-8`, `shift_jis`, and `gbk` decode order and the same accepted Shift_JIS and GBK byte sequences, audio duration via `music-metadata`, and MP3 acceptance via `jamp3` frame and Xing/Info checks that follow mutagen's sync rules, 7z/zip/rar extraction through the official `7z` CLI
 - JSON API responses, including 422 errors, use `Content-Type: application/json`, matching Starlette. Static asset Content-Type values are unchanged.
-- OpenAPI path membership comes from the Elysia route inventory. Operation schemas, including request bodies, query parameters, and response models, come from the FastAPI contest catalog so `frontend/src/api/generated.ts` stays the same as main.
-- FastAPI-style 422 payloads for missing JSON fields, query bounds, and invalid JSON. Invalid JSON `loc` includes the decode offset.
+- OpenAPI path membership comes from the Elysia route inventory. Operation schemas, including request bodies, query parameters, and response models, come from the FastAPI contest catalog so `frontend/src/api/generated.ts` stays the same as main. `/api/v1/openapi.json` serves the FastAPI catalog itself, matching Python's URL, while `/openapi.json` falls through to the frontend like Python does; the Bun export CLI keeps `frontend check:api` independent of Python.
+- FastAPI-style 422 payloads for missing JSON fields, query bounds, and invalid JSON. Invalid JSON `loc` includes the decode offset, and missing body/form inputs report `input: null` like FastAPI.
+- Unauthenticated requests without a body to `POST /api/v1/submissions`, `POST /api/v1/admin/reset`, and `PUT /api/v1/auth/me` check the session in Elysia's `transform` hook before body validation, returning 401 like Python. Authenticated callers still get FastAPI-style 422 payloads.
+- `GET` and `HEAD` for the `/assets/` directory return 404 `{"detail":"Not Found"}` like Starlette StaticFiles; only regular files under the assets root are served.
+- Public guess-chart lists and details include `can_preview` (computed from preview availability and `source_submission_id`; `false` when previews are disabled), and admin guess-chart payloads include `can_preview` and `love_vote_bucket_auto`.
 - Admin submission `limit`/`offset` use the same FastAPI bounds and 422 messages
 - Unknown `/api/...` GET paths return HTTP 200 with `{"detail":"Not found"}`, matching the current Python process. Other methods on those paths return 405.
 - User `roles` arrays follow `roles.id`, matching SQLAlchemy's relationship order
@@ -110,12 +113,22 @@ Resident memory after startup, before the write sequence:
 
 Earlier independent-database reads also matched guess charts, archive editions, rule/background/banlist assets, submissions, swap, admin stats, and FastAPI missing-field 422 payloads.
 
+## Local stability observation
+
+`scripts/stability_observe.py --seconds 60 --submissions 6` prepares a throwaway
+local database and observes, against 127.0.0.1 only, a long-lived SSE stream,
+consecutive submission jobs handled by the Bun worker, and a supervised worker
+killed with SIGKILL followed by a relaunch (the deployment units use systemd
+`Restart=always` with `RestartSec=5`). It never reads the production database or
+talks to R2.
+
 ## Remaining differences before cutover
 
 - `BACKEND_RUNTIME=bun` was rehearsed only with stand-ins for sudo and systemd, not on a real host.
 - Webhook fingerprints, signatures and cover URLs equal the ones Python creates, so switching runtimes does not announce charts again. Callback checks are stricter than Python: carrier-grade NAT addresses (`100.64.0.0/10`) are refused too.
 - Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
+- FastAPI resolves auth dependencies before validating path/query/body parameters. The three routes fixed above match, but other protected routes without an explicit Elysia `transform` auth check still validate an invalid path or query parameter before the handler's 401/403 (for example `/api/v1/submissions/abc/download` returns 422 on Bun and 401 on Python when unauthenticated).
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
 - OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
 - Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, upload intents, the submission worker, the global draw, Stage2 swaps, zip/7z/rar safety checks, previews and downloads against a fake R2 store, server startup, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.

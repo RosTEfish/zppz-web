@@ -38,9 +38,16 @@ describe("remaining api routes", () => {
     const health = await app.handle(new Request("http://localhost/health"));
     expect(health.status).toBe(200);
 
-    const openapi = await app.handle(new Request("http://localhost/openapi.json"));
+    const frontend = await app.handle(new Request("http://localhost/openapi.json"));
+    expect(frontend.status).toBe(200);
+    expect(frontend.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(await frontend.text()).toContain("<title>这谱谱这</title>");
+
+    const openapi = await app.handle(new Request("http://localhost/api/v1/openapi.json"));
     expect(openapi.status).toBe(200);
-    const spec = (await openapi.json()) as { paths: Record<string, unknown> };
+    expect(openapi.headers.get("content-type")).toBe("application/json");
+    const spec = (await openapi.json()) as { info: { title: string }; paths: Record<string, unknown> };
+    expect(spec.info.title).toBe("ZPPZ-web");
     expect(spec.paths["/api/v1/auth/login"]).toBeTruthy();
 
     const missing = await app.handle(

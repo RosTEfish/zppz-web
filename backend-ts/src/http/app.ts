@@ -1,7 +1,7 @@
 import type { Server } from "bun";
 import { Elysia, t, ValidationError } from "elysia";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { extname, resolve } from "node:path";
+import { extname, resolve, sep } from "node:path";
 import { getSettings, repoRoot, validatePreview, validateWebhooks } from "../core/config.ts";
 import { ApiError, errorBody, validationError } from "../core/errors.ts";
 import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
@@ -48,7 +48,7 @@ import { recordSources } from "../modules/realtime/outbox.ts";
 import { remainingRoutes } from "./remainingRoutes.ts";
 import { moreRoutes } from "./moreRoutes.ts";
 import { fastapiValidationDetail } from "./validation.ts";
-import { buildOpenApiDocument } from "../openapi/document.ts";
+import { openApiCatalogText } from "../openapi/document.ts";
 import { currentEventId, eventRead, phaseSchedule, serializeSong } from "./helpers.ts";
 import { gzipSync } from "node:zlib";
 import { fileStatHeaders, rangedFileResponse } from "../modules/storage/downloads.ts";
@@ -379,7 +379,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       }
     })
     .get("/health", () => ({ status: "ok" }))
-    .get("/openapi.json", async () => buildOpenApiDocument())
+    .get("/api/v1/openapi.json", async () => new Response(await openApiCatalogText(), { headers: { "content-type": "application/json" } }))
     .post("/api/v1/auth/register", async ({ request, server, set, body, cookie }) => {
       const db = getDb();
       const { ip, enforceIp } = clientContext(request, server);
@@ -469,7 +469,13 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         setUserRoles(db, user.id, [...preserved, roles[identity]!.id]);
       });
       return { user: userPayload(loadUserWithRoles(db, user.id)!) };
-    }, { body: t.Object({ display_name: t.String(), identity: t.String() }) })
+    }, {
+      // FastAPI resolves auth dependencies before validating the body.
+      transform: ({ request }) => {
+        requireUser(getDb(), request);
+      },
+      body: t.Object({ display_name: t.String(), identity: t.String() }),
+    })
     .post("/api/v1/auth/change-password", async ({ request, server, body }) => {
       const db = getDb();
       const current = requireCurrentSession(db, request);
@@ -630,9 +636,10 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       return new Response(LLMS_TXT_FALLBACK, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": TEXT_RESOURCE_CACHE_CONTROL } });
     })
     .get("/assets/*", ({ params, set }) => {
+      const root = resolve(frontendDist(), "assets");
       const rel = String((params as { "*": string })["*"] ?? "");
-      const file = resolve(frontendDist(), "assets", rel);
-      if (!file.startsWith(resolve(frontendDist(), "assets")) || !existsSync(file)) {
+      const file = resolve(root, rel);
+      if (!file.startsWith(`${root}${sep}`) || !existsSync(file) || !statSync(file).isFile()) {
         set.status = 404;
         return errorBody("Not Found");
       }

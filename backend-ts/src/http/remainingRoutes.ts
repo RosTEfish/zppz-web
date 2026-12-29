@@ -43,7 +43,7 @@ import {
   webhookAssetResponse,
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
-import { chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, serializePublicChart, submissionDownload } from "./remaining.ts";
+import { chartCanPreview, chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, serializePublicChart, submissionDownload } from "./remaining.ts";
 
 const idParam = t.Object({ id: t.Numeric() });
 const chartIdParam = t.Object({ chart_id: t.Numeric() });
@@ -485,7 +485,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     const db = getDb();
     requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
     const rows = db.query("SELECT * FROM guess_charts WHERE event_id = ? ORDER BY created_at DESC").all(currentEventId(db)) as Array<Record<string, unknown>>;
-    return rows.map((row) => serializeChart(db, row, null, true));
+    return rows.map((row) => ({ ...serializeChart(db, row, null, true), can_preview: chartCanPreview(db, row) }));
   })
   .get("/api/v1/guess-archive/editions", () => {
     const db = getDb();
@@ -589,6 +589,10 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return serializeSubmission(db, row);
     },
     {
+      // FastAPI resolves auth dependencies before validating the body.
+      transform: ({ request }) => {
+        requireUser(getDb(), request);
+      },
       body: t.Object({
         file: t.File(),
         song_id: t.Optional(t.Union([t.Numeric(), t.String()])),
@@ -1018,7 +1022,14 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       setSessionCookie(cookie, null);
       return result;
     },
-    { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 100 }) }) },
+    {
+      // FastAPI resolves auth dependencies before validating the body.
+      transform: ({ request }) => {
+        const db = getDb();
+        requireRoles(requireUser(db, request), ["admin"]);
+      },
+      body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 100 }) }),
+    },
   )
   .get("/api/v1/admin/song-pool", ({ request }) => {
     const db = getDb();

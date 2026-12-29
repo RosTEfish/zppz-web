@@ -107,7 +107,9 @@ export function fastapiValidationDetail(error: ValidationError, request?: Reques
       if (field) path = `/${field}`;
     }
     if (value === undefined) {
-      return { type: "missing", loc: locFrom(type, path), msg: "Field required", input: error.value };
+      const contentType = (request?.headers.get("content-type") ?? "").toLowerCase();
+      const missingInput = type === "body" && !contentType.includes("application/json") ? null : (error.value ?? null);
+      return { type: "missing", loc: locFrom(type, path), msg: "Field required", input: missingInput };
     }
     const issue = fastapiIssue(item.schema, value, String(item.message ?? "Invalid value"));
     const spec = schemaRecord(item.schema);

@@ -20,7 +20,7 @@ import { setDownloadConfirmationCookie } from "./cookies.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { chartPreviewManifest, manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
 import { currentEventId, fileResponse, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
-import { adminBatchDownload, adminBatchMetadata, archiveBatchDownload, archiveBatchMetadata, archiveChartDownload, archiveChartMetadata, serializeChart, submissionDownload, submissionDownloadMetadata } from "./remaining.ts";
+import { adminBatchDownload, adminBatchMetadata, archiveBatchDownload, archiveBatchMetadata, archiveChartDownload, archiveChartMetadata, chartCanPreview, serializeChart, submissionDownload, submissionDownloadMetadata } from "./remaining.ts";
 import { saveAuthorCandidates } from "../modules/guessGame/service.ts";
 import { buildGuessDetails, buildGuessStats } from "../modules/guessGame/stats.ts";
 import { userPayload } from "../core/roles.ts";
@@ -412,7 +412,14 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const eventId = currentEventId(db);
       const archiveId = await importAdminArchive(db, eventId, user.id, body.file);
       const charts = db.query("SELECT * FROM guess_charts WHERE event_id = ? AND source_submission_type = 'admin' AND source_submission_id = ? ORDER BY source_level_slot").all(eventId, archiveId) as Row[];
-      return { archive_id: archiveId, charts: charts.map((chart) => serializeChart(db, chart, null, true)) };
+      return {
+        archive_id: archiveId,
+        charts: charts.map((chart) => {
+          const payload = serializeChart(db, chart, null, true);
+          if (getSettings().previewEnabled) payload.can_preview = chartCanPreview(db, chart);
+          return payload;
+        }),
+      };
     },
     { body: t.Object({ file: t.File() }) },
   )
@@ -448,7 +455,8 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
         );
         recordSources(db, "guess.state", ["GuessChart"]);
       });
-      return serializeChart(db, db.query("SELECT * FROM guess_charts WHERE id = ?").get(chart.id as number) as Record<string, unknown>, null, true);
+      const updated = db.query("SELECT * FROM guess_charts WHERE id = ?").get(chart.id as number) as Record<string, unknown>;
+      return { ...serializeChart(db, updated, null, true), can_preview: chartCanPreview(db, updated) };
     },
     { params: chartIdParam, body: t.Object({ title: t.Optional(t.String()), author: t.Optional(t.String()), designer: t.Optional(t.String()), level: t.Optional(t.String()) }) },
   )
