@@ -11,8 +11,9 @@ export { displayPersonName, formatDuration, formatMB, formatTime } from "./forma
 export { submissionContentType } from "./uploads";
 export type { SubmissionUploadOptions, SubmissionUploadProgress } from "./uploads";
 
-export type Track = "normal" | "j" | "exhibition";
-export type EventPhaseName = "registration" | "submission_1" | "submission_2" | "submission_buffer" | "guess";
+import type { Track } from "../../../shared/contracts.ts";
+export type { Track };
+export type EventPhaseName = components["schemas"]["EventPhaseRead"]["phase"];
 
 export type PhaseCapabilities = components["schemas"]["PhaseCapabilitiesRead"];
 export type EventPhaseWindow = components["schemas"]["EventPhaseRead"];
@@ -36,28 +37,19 @@ export type PaginatedStoredFilesRead = components["schemas"]["PaginatedStoredFil
 export type GuessAvailabilityRead = components["schemas"]["GuessAvailabilityRead"];
 export type DownloadPreparation = components["schemas"]["DownloadPreparation"];
 
-export interface BackgroundAssetRead {
-  file_name: string;
-  url: string;
-}
+export type BackgroundAssetRead = components["schemas"]["BackgroundAssetRead"];
 
 export type SubmissionUploadIntent = components["schemas"]["SubmissionUploadIntentRead"];
 export type SubmissionProcessingJob = components["schemas"]["SubmissionProcessingJobRead"];
 
 export type SongRead = components["schemas"]["SongRead"];
 
-export interface SongPayload {
-  song_name: string;
-  artist: string;
-  song_type?: string;
-  remark: string;
-  acknowledge_ban_warning?: boolean;
-}
+export type SongPayload = components["schemas"]["SongCreate"];
 
-export type BanCheckStatus = "exact" | "review" | "clear" | "unavailable";
+export type BanCheckStatus = components["schemas"]["BanCheckResponse"]["status"];
 
 export type BanMatchRead = components["schemas"]["BanMatchRead"];
-export type BanCheckRead = Omit<components["schemas"]["BanCheckResponse"], "status"> & { status: BanCheckStatus };
+export type BanCheckRead = components["schemas"]["BanCheckResponse"];
 export type BanSearchRead = components["schemas"]["BanSearchResponse"];
 export type BanImportRead = components["schemas"]["BanImportRead"];
 export type BanImportPreviewRead = components["schemas"]["BanImportPreview"];
@@ -65,226 +57,38 @@ export type StoredFileRead = components["schemas"]["StoredFileRead"];
 export type SubmissionTargetRead = components["schemas"]["SubmissionTargetRead"];
 export type SubmissionTargetsResponse = components["schemas"]["SubmissionTargetsResponse"];
 
-export interface DrawAssignmentRead {
-  id: number;
-  assigned_to: PublicUserRead;
-  song: SongRead;
-  created_at: string;
-  status?: "active" | "returned" | "replaced";
-  draw_kind?: "initial" | "swap";
-  replaces_assignment_id?: number | null;
-}
+export type DrawAssignmentRead = components["schemas"]["DrawAssignmentRead"];
+export type SwapAssignmentRead = components["schemas"]["SwapAssignmentRead"];
+export type AdminDrawStatsRead = components["schemas"]["AdminDrawStatsRead"];
+export type SwapMode = components["schemas"]["SwapSelectionUpdate"]["mode"];
+export type SwapRollItemRead = components["schemas"]["SwapRollItemRead"];
+export type SwapRollRead = components["schemas"]["SwapRollRead"];
+export type SwapMeRead = components["schemas"]["SwapMeRead"];
+export type SwapAuditAssignmentRead = components["schemas"]["SwapAuditAssignmentRead"];
+export type SwapAuditItemRead = components["schemas"]["SwapAuditItemRead"];
+export type SwapAuditRequestRead = components["schemas"]["SwapAuditRequestRead"];
+export type SwapAuditRoundRead = components["schemas"]["SwapAuditRoundRead"];
+export type SwapAuditRead = components["schemas"]["SwapAuditRead"];
 
-export interface SwapAssignmentRead extends DrawAssignmentRead {
-  selected: boolean;
-  can_swap: boolean;
-  has_submission: boolean;
-}
-
-export interface AdminDrawStatsRead {
-  assignments: number;
-  assigned_users: number;
-  has_submission: boolean;
-  can_redraw: boolean;
-}
-
-export type SwapMode = "return_and_draw" | "return_only";
-
-export interface SwapRollItemRead {
-  id: number;
-  position: number;
-  original: DrawAssignmentRead;
-  replacement?: DrawAssignmentRead | null;
-}
-
-export interface SwapRollRead {
-  id: number;
-  round_id?: number;
-  status: string;
-  created_at: string;
-  items: SwapRollItemRead[];
-}
-
-export interface SwapMeRead {
-  is_open: boolean;
-  active_phase: EventPhaseName | null;
-  round?: {
-    id: number;
-    status: string;
-    round_kind: string;
-    starts_at: string;
-    ends_at: string;
-    roll_count: number;
-    finalized_at?: string | null;
-  } | null;
-  assignments: SwapAssignmentRead[];
-  last_roll?: SwapRollRead | null;
-}
-
-export interface SwapAuditAssignmentRead {
-  id: number;
-  song: SongRead;
-  status: "active" | "returned" | "replaced" | string;
-  draw_kind: "initial" | "swap" | string;
-  created_at: string;
-}
-
-export interface SwapAuditItemRead {
-  position: number;
-  original: SwapAuditAssignmentRead;
-  replacement?: SwapAuditAssignmentRead | null;
-}
-
-export interface SwapAuditRequestRead {
-  id: number;
-  round_id?: number;
-  user: UserRead;
-  status: string;
-  created_at?: string;
-  items: SwapAuditItemRead[];
-}
-
-export interface SwapAuditRoundRead {
-  id: number;
-  status: string;
-  round_kind: string;
-  starts_at: string;
-  ends_at: string;
-  random_seed?: string;
-  finalized_at?: string | null;
-  roll_count: number;
-}
-
-export interface SwapAuditRead {
-  round: SwapAuditRoundRead | null;
-  rounds: SwapAuditRoundRead[];
-  requests: SwapAuditRequestRead[];
-  message?: string;
-}
-
-export interface GuessChartRead {
-  id: number;
-  title: string;
-  author: string;
-  designer: string;
-  level: string;
-  lane: Track | string;
-  guess_group_key: string;
-  designer_guess_group?: string;
-  source_submission_type: string;
-  source_submission_id?: number | null;
-  source_level_slot?: string;
-  cover_path: string;
-  cover_thumb_path?: string;
-  storage_path?: string;
-  is_self_selected: boolean;
-  plays: number;
-  created_at: string;
-  love_votes: number;
-  funny_votes: number;
-  my_votes: string[];
-  love_vote_bucket: LoveVoteBucket;
-  love_vote_bucket_override?: LoveVoteBucket | null;
-  love_vote_bucket_auto?: LoveVoteBucket;
-  track_duration_seconds?: number | null;
-  is_long_track?: boolean;
-  can_download?: boolean;
-  can_vote?: boolean;
-  can_comment?: boolean;
-  can_author_guess?: boolean;
-  can_preview?: boolean;
-}
-
+export type LoveVoteBucket = components["schemas"]["GuessChartRead"]["love_vote_bucket"];
+export type LoveVoteQuotaTier = components["schemas"]["LoveVoteQuotaBucketRead"];
+export type LoveVoteQuotaRead = components["schemas"]["LoveVoteQuotaRead"];
+export type GuessChartRead = components["schemas"]["GuessChartRead"];
 export type ArchiveEditionRead = components["schemas"]["ArchiveEditionRead"];
-
-export interface ArchiveChartRead extends GuessChartRead {
-  event_id: number;
-  event_name: string;
-  /** Contest submitter account id; null for admin imports / unknown sources. */
-  submitter_user_id: number | null;
-  /** Display label for “按谱师” grouping (submitter, not maidata designer text). */
-  submitter_label: string;
-}
-
+export type ArchiveChartRead = components["schemas"]["ArchiveChartRead"];
 export type EventRotateResponse = components["schemas"]["EventRotateResponse"];
-
 export type PreviewStatus = components["schemas"]["PreviewManifestRead"]["status"];
 export type PreviewManifest = components["schemas"]["PreviewManifestRead"];
 export type GuessCommentRead = components["schemas"]["GuessCommentRead"];
-
-export interface DesignerGuessOverview {
-  can_guess: boolean;
-  candidates: Array<{ user_id: number; display_id: string }>;
-  states: Array<{ chart_id: number; guessed_user_id?: number | null }>;
-}
-
+export type DesignerGuessOverview = components["schemas"]["DesignerGuessOverview"];
 export type BatchDeleteResponse = components["schemas"]["BatchDeleteResponse"];
 export type AdminResetResponse = components["schemas"]["AdminResetResponse"];
-
-export interface AuthorCandidateAdmin {
-  user: UserRead;
-  song_count: number;
-  selected: boolean;
-  display_id: string;
-}
-
-export interface GuessImportIssueRead {
-  id: number;
-  source_type: string;
-  file_name: string;
-  issue_type: string;
-  message: string;
-  created_at: string;
-}
-
-export interface GuessImportSummary {
-  message: string;
-  scanned: number;
-  created: number;
-  updated: number;
-  deleted: number;
-  issues: number;
-}
-
-export interface GuessStats {
-  scope: "all" | "j";
-  overview: {
-    charts: number;
-    views: number;
-    love_votes: number;
-    funny_votes: number;
-    guess_records: number;
-    counted_guesses: number;
-    correct_guesses: number;
-    accuracy: number | null;
-    users_guessing: number;
-    users_guessed: number;
-  };
-  chart_stats: Array<Record<string, unknown>>;
-  user_stats: Array<Record<string, unknown>>;
-  candidate_stats: Array<Record<string, unknown>>;
-  author_stats: Array<Record<string, unknown>>;
-  guess_details?: Array<Record<string, unknown>>;
-}
-
-export interface GuessStatsDetails {
-  items: Array<Record<string, unknown>>;
-  total: number;
-  limit: number;
-  offset: number;
-}
-
-export interface VoteMutationResponse {
-  message: string;
-  vote_counts?: { love: number; funny: number };
-  my_votes?: string[];
-  love_vote_quota?: LoveVoteQuotaRead;
-}
-
-export type LoveVoteBucket = "below_14" | "at_least_14";
-
-export type LoveVoteQuotaTier = components["schemas"]["LoveVoteQuotaBucketRead"];
-export type LoveVoteQuotaRead = components["schemas"]["LoveVoteQuotaRead"];
+export type AuthorCandidateAdmin = components["schemas"]["AuthorCandidateAdmin"];
+export type GuessImportIssueRead = components["schemas"]["GuessImportIssueRead"];
+export type GuessImportSummary = components["schemas"]["GuessImportSummary"];
+export type GuessStats = components["schemas"]["GuessStats"];
+export type GuessStatsDetails = components["schemas"]["GuessStatsDetails"];
+export type VoteMutationResponse = components["schemas"]["VoteMutationResponse"];
 
 export const api = {
   bootstrap: (options?: RequestInit) => apiRequest<BootstrapRead>("/bootstrap", options),

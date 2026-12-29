@@ -1,5 +1,6 @@
 import { apiRequest } from "./base";
 import type { components } from "./generated";
+import { ARCHIVE_CONTENT_TYPES, DEFAULT_MAX_UPLOAD_MB } from "../../../shared/contracts.ts";
 
 type SubmissionUploadIntent = components["schemas"]["SubmissionUploadIntentRead"];
 type SubmissionProcessingJob = components["schemas"]["SubmissionProcessingJobRead"];
@@ -18,18 +19,13 @@ export interface SubmissionUploadOptions {
   onProgress?: (progress: SubmissionUploadProgress) => void;
 }
 
-/** Must stay in sync with backend MAX_UPLOAD_MB and archive content types. */
-export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
-export const ARCHIVE_CONTENT_TYPES: Record<string, string> = {
-  ".zip": "application/zip",
-  ".7z": "application/x-7z-compressed",
-  ".rar": "application/vnd.rar",
-};
+export { ARCHIVE_CONTENT_TYPES };
+export const MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024;
 
 export function submissionContentType(fileName: string): string {
   const dot = fileName.lastIndexOf(".");
   const extension = dot >= 0 ? fileName.slice(dot).toLowerCase() : "";
-  const contentType = ARCHIVE_CONTENT_TYPES[extension];
+  const contentType = (ARCHIVE_CONTENT_TYPES as Record<string, string>)[extension];
   if (!contentType) throw new Error("仅支持 ZIP、7Z 和 RAR 投稿压缩包");
   return contentType;
 }
@@ -37,7 +33,7 @@ export function submissionContentType(fileName: string): string {
 function validateSubmissionFile(file: File): string {
   const contentType = submissionContentType(file.name);
   if (file.size <= 0) throw new Error("投稿文件不能为空");
-  if (file.size > MAX_UPLOAD_BYTES) throw new Error("投稿文件不能超过 100 MB");
+  if (file.size > MAX_UPLOAD_BYTES) throw new Error(`投稿文件不能超过 ${DEFAULT_MAX_UPLOAD_MB} MB`);
   return contentType;
 }
 

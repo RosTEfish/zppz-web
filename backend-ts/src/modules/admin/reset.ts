@@ -10,8 +10,9 @@ import { enqueueStorageDeletion, extractedObjectKeys } from "../storage/chartSto
 import { drainStorageDeletions } from "../submissions/processing.ts";
 import { prunePermissionsFile, privilegedUserCodes } from "./permissions.ts";
 import { insertEventSettings } from "../events/defaults.ts";
+import { RESET_CONFIRMATION } from "../../../../shared/contracts.ts";
 
-export const RESET_CONFIRMATION = "清除全部数据";
+export { RESET_CONFIRMATION };
 
 let resetChain = Promise.resolve();
 

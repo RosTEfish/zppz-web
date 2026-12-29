@@ -1,6 +1,7 @@
 import { ApiError } from "../../core/errors.ts";
+import { TRACK_VALUES } from "../../../../shared/contracts.ts";
 
-export const TRACK_VALUES = ["normal", "j", "exhibition"] as const;
+export { TRACK_VALUES };
 
 export function normalizeTrack(track: unknown, fallback = "normal"): string {
   const value = String(track || fallback).trim().toLowerCase();

@@ -29,31 +29,36 @@ describe("bun openapi export", () => {
     expect(document.paths["/api/v1/submissions"]?.post).toBeTruthy();
     expect(document.info.description).toContain("Bun backend route inventory");
     const login = document.paths["/api/v1/auth/login"]?.post as {
-      requestBody?: { content?: Record<string, { schema?: { $ref?: string; required?: string[] } }> };
+      requestBody?: { content?: Record<string, { schema?: { required?: string[]; properties?: Record<string, unknown> } }> };
     };
     const loginSchema = login.requestBody?.content?.["application/json"]?.schema;
-    expect(loginSchema?.$ref).toBe("#/components/schemas/LoginRequest");
-    const loginRequest = (document.components as { schemas?: Record<string, { required?: string[] }> } | undefined)?.schemas?.LoginRequest;
-    expect(loginRequest?.required).toEqual(["user_code", "password"]);
+    expect(loginSchema?.required).toEqual(["user_code", "password"]);
+    expect(Object.keys(loginSchema?.properties ?? {})).toEqual(["user_code", "password"]);
+
+    const upload = document.paths["/api/v1/submissions"]?.post as {
+      requestBody?: { content?: Record<string, { schema?: { properties?: Record<string, { format?: string }> } }> };
+    };
+    expect(upload.requestBody?.content?.["multipart/form-data"]?.schema?.properties?.file?.format).toBe("binary");
 
     const adminZip = document.paths["/api/v1/admin/submissions/download.zip"]?.get as { parameters?: Array<{ name: string }> };
     expect(adminZip.parameters?.map((item) => item.name)).toEqual(["ids", "tracks", "track", "download_token"]);
     const adminMeta = document.paths["/api/v1/admin/submissions/download-metadata"]?.get as { parameters?: Array<{ name: string }> };
     expect(adminMeta.parameters?.map((item) => item.name)).toEqual(["ids", "tracks", "track"]);
     const archive = document.paths["/api/v1/guess-archive/charts"]?.get as {
-      parameters?: Array<{ name: string; schema?: { anyOf?: Array<{ type?: string }> } }>;
+      parameters?: Array<{ name: string; required?: boolean; schema?: { anyOf?: Array<{ type?: string }> } }>;
     };
     expect(archive.parameters?.map((item) => item.name)).toEqual(["event_id", "submitter_user_id"]);
-    expect(archive.parameters?.[1]?.schema?.anyOf?.some((item) => item.type === "null")).toBe(true);
+    expect(archive.parameters?.[1]?.required).toBe(false);
+    expect(archive.parameters?.[1]?.schema?.anyOf?.some((item) => item.type === "number")).toBe(true);
     const gameZip = document.paths["/api/v1/guess-game/charts/download.zip"]?.get as {
       parameters?: Array<{ name: string; required?: boolean }>;
     };
     expect(gameZip.parameters?.find((item) => item.name === "ids")?.required).toBe(true);
     expect(gameZip.parameters?.map((item) => item.name)).toContain("download_token");
     const stats = document.paths["/api/v1/admin/guess-game/stats"]?.get as {
-      parameters?: Array<{ name: string; schema?: { type?: string } }>;
+      parameters?: Array<{ name: string; schema?: { anyOf?: Array<{ type?: string }> } }>;
     };
-    expect(stats.parameters?.find((item) => item.name === "include_details")?.schema?.type).toBe("boolean");
+    expect(stats.parameters?.find((item) => item.name === "include_details")?.schema?.anyOf?.map((item) => item.type)).toEqual(["boolean", "string"]);
     expect(document.paths["/api/v1/submissions"]?.post).toBeTruthy();
     expect(document.paths["/api/v1/submissions/{submission_id}/replace"]?.post).toBeTruthy();
     const chartCreate = (document.components as { schemas?: Record<string, { properties?: Record<string, unknown> }> } | undefined)?.schemas?.GuessChartCreate;
@@ -67,5 +72,17 @@ describe("bun openapi export", () => {
       "is_self_selected",
       "love_vote_bucket_override",
     ]));
+    expect(document.paths["/api/v1/events"]?.get).toMatchObject({
+      responses: { "200": { content: { "text/event-stream": expect.any(Object) } } },
+    });
+  });
+
+  test("route discovery does not construct the full app or create data directories", async () => {
+    const { existsSync } = await import("node:fs");
+    const dir = mkdtempSync(join(tmpdir(), "zppz-discovery-"));
+    process.env.DATA_DIR = join(dir, "data");
+    resetSettingsCache();
+    discoverBunRoutes();
+    expect(existsSync(join(dir, "data"))).toBe(false);
   });
 });

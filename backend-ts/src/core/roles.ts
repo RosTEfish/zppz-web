@@ -1,8 +1,10 @@
+import { SONG_POOL_IDENTITIES as SHARED_SONG_POOL_IDENTITIES, USER_IDENTITIES as SHARED_USER_IDENTITIES } from "../../../shared/contracts.ts";
+
 export const OWNER_ROLE = "owner";
 export const ADMIN_ROLE = "admin";
 export const OWNER_INHERITED_ROLES = new Set([ADMIN_ROLE, "pool_editor"]);
-export const USER_IDENTITIES = new Set(["participant", "audience", "guest"]);
-export const SONG_POOL_IDENTITIES = new Set(["participant", "audience"]);
+export const USER_IDENTITIES = new Set<string>(SHARED_USER_IDENTITIES);
+export const SONG_POOL_IDENTITIES = new Set<string>(SHARED_SONG_POOL_IDENTITIES);
 
 export type RoleRow = { id: number; name: string; label: string };
 export type UserRow = {

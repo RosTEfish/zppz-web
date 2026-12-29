@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from "node:timers/promises";
 import type { Database } from "bun:sqlite";
 import { hasAdminAccess } from "../../core/roles.ts";
 import { extractToken, optionalUser } from "../../core/session.ts";
@@ -88,6 +87,93 @@ function formatSse(event: Record<string, unknown>): string {
   return `id: ${event.id}\nevent: ${event.topic}\ndata: ${JSON.stringify(body)}\n\n`;
 }
 
+type StreamSubscriber = {
+  receiveRows: (rows: Array<Record<string, unknown>>) => void;
+  beforePoll: () => boolean;
+  afterPoll: () => void;
+  fail: (error: unknown) => void;
+};
+
+/**
+ * One poller for every open stream. Connections keep their own cursor,
+ * visibility rules, keepalive cadence, and session checks; only the
+ * domain_events query is shared.
+ */
+const subscribers = new Set<StreamSubscriber>();
+let hubCursor = 0;
+let hubTimer: ReturnType<typeof setTimeout> | null = null;
+let hubPolling = false;
+
+function maxEventId(db: Database): number {
+  const row = db.query("SELECT MAX(id) AS id FROM domain_events").get() as { id: number | null };
+  return row?.id ?? 0;
+}
+
+function scheduleHub(): void {
+  if (hubTimer || hubPolling || subscribers.size === 0) return;
+  hubTimer = setTimeout(() => {
+    hubTimer = null;
+    void runHubTick();
+  }, pollSeconds() * 1000);
+}
+
+function stopHubIfIdle(): void {
+  if (subscribers.size > 0) return;
+  if (hubTimer) {
+    clearTimeout(hubTimer);
+    hubTimer = null;
+  }
+  hubCursor = 0;
+}
+
+async function runHubTick(): Promise<void> {
+  if (hubPolling || subscribers.size === 0) return;
+  hubPolling = true;
+  try {
+    const active: StreamSubscriber[] = [];
+    for (const subscriber of [...subscribers]) {
+      if (subscriber.beforePoll()) active.push(subscriber);
+    }
+    if (active.length) {
+      try {
+        const db = getDb();
+        // Ids can restart after a reset; keep the shared cursor valid.
+        const maximum = maxEventId(db);
+        if (maximum < hubCursor) hubCursor = maximum;
+        for (;;) {
+          const rows = db.query("SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?").all(hubCursor, FETCH_LIMIT) as Array<Record<string, unknown>>;
+          if (!rows.length) break;
+          hubCursor = Math.max(hubCursor, Number(rows[rows.length - 1]!.id));
+          for (const subscriber of [...active]) subscriber.receiveRows(rows);
+          if (rows.length < FETCH_LIMIT) break;
+        }
+      } catch (error) {
+        for (const subscriber of [...subscribers]) subscriber.fail(error);
+        subscribers.clear();
+        stopHubIfIdle();
+        return;
+      }
+      for (const subscriber of [...active]) subscriber.afterPoll();
+    }
+  } finally {
+    hubPolling = false;
+    if (subscribers.size > 0) scheduleHub();
+  }
+}
+
+function subscribeHub(subscriber: StreamSubscriber): void {
+  const db = getDb();
+  const maximum = maxEventId(db);
+  if (maximum < hubCursor) hubCursor = maximum;
+  subscribers.add(subscriber);
+  scheduleHub();
+}
+
+function unsubscribeHub(subscriber: StreamSubscriber): void {
+  subscribers.delete(subscriber);
+  stopHubIfIdle();
+}
+
 const openStreams = new Set<AbortController>();
 
 export function openStreamCount(): number {
@@ -111,48 +197,119 @@ export function eventStreamResponse(request: Request, after: number | null): Res
   const closer = new AbortController();
   const { signal } = closer;
   let cancelled = false;
-  request.signal.addEventListener("abort", () => closer.abort(), { once: true });
+  let closed = false;
+  let polls = 0;
+  let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+  let subscriber: StreamSubscriber | null = null;
 
-  async function pump(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
-    controller.enqueue(encoder.encode("retry: 5000\n\n"));
-    let polls = 0;
-    const limit = sseMaxPolls();
-    while (!signal.aborted) {
-      if (snapshot.presented && polls > 0 && polls % keepaliveEvery() === 0) {
-        const user = optionalUser(getDb(), request);
-        if (!user) return;
-        userId = user.id;
-        isAdmin = hasAdminAccess(user);
-      }
-      const rows = getDb()
-        .query("SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?")
-        .all(cursor, FETCH_LIMIT) as Array<Record<string, unknown>>;
-      for (const row of rows) {
-        cursor = Number(row.id);
-        if (principalVisible(row, userId, isAdmin)) controller.enqueue(encoder.encode(formatSse(row)));
-      }
-      if (rows.length >= FETCH_LIMIT) continue;
-      polls += 1;
-      if (polls % keepaliveEvery() === 0) controller.enqueue(encoder.encode(": keepalive\n\n"));
-      if (limit != null && polls >= limit) return;
-      await sleep(pollSeconds() * 1000, undefined, { signal });
+  const enqueue = (text: string) => {
+    if (closed || cancelled) return;
+    try {
+      controller?.enqueue(encoder.encode(text));
+    } catch {
+      closed = true;
     }
-  }
+  };
+
+  const finish = (closeStream = true) => {
+    if (closed) return;
+    closed = true;
+    if (subscriber) unsubscribeHub(subscriber);
+    subscriber = null;
+    openStreams.delete(closer);
+    if (closeStream && !cancelled) {
+      try {
+        controller?.close();
+      } catch {
+        // Already closed by the runtime.
+      }
+    }
+  };
+
+  const applyRows = (rows: Array<Record<string, unknown>>) => {
+    for (const row of rows) {
+      const id = Number(row.id);
+      if (id <= cursor) continue;
+      cursor = id;
+      if (principalVisible(row, userId, isAdmin)) enqueue(formatSse(row));
+    }
+  };
+
+  const pollStep = () => {
+    polls += 1;
+    if (polls % keepaliveEvery() === 0) enqueue(": keepalive\n\n");
+    const limit = sseMaxPolls();
+    if (limit != null && polls >= limit) {
+      finish();
+      return false;
+    }
+    return true;
+  };
+
+  request.signal.addEventListener("abort", () => closer.abort(), { once: true });
+  signal.addEventListener("abort", () => finish(), { once: true });
 
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
+    start(streamController) {
+      controller = streamController;
       openStreams.add(closer);
+      enqueue("retry: 5000\n\n");
+      const db = getDb();
       try {
-        await pump(controller);
+        // One-time replay from this connection's cursor before joining the shared poller.
+        for (;;) {
+          if (signal.aborted) return;
+          const rows = db.query("SELECT * FROM domain_events WHERE id > ? ORDER BY id ASC LIMIT ?").all(cursor, FETCH_LIMIT) as Array<Record<string, unknown>>;
+          applyRows(rows);
+          if (rows.length < FETCH_LIMIT) break;
+        }
       } catch (error) {
-        if (!signal.aborted) throw error;
-      } finally {
-        openStreams.delete(closer);
+        try {
+          streamController.error(error);
+        } catch {
+          // Stream already closed.
+        }
+        finish(false);
+        return;
       }
-      if (!cancelled) controller.close();
+      if (!pollStep()) return;
+      if (closed || signal.aborted) return;
+      subscriber = {
+        receiveRows: applyRows,
+        beforePoll: () => {
+          if (closed) return false;
+          if (snapshot.presented && polls > 0 && polls % keepaliveEvery() === 0) {
+            const user = optionalUser(getDb(), request);
+            if (!user) {
+              finish();
+              return false;
+            }
+            userId = user.id;
+            isAdmin = hasAdminAccess(user);
+          }
+          return !closed;
+        },
+        afterPoll: () => {
+          if (!closed) pollStep();
+        },
+        fail: (error) => {
+          if (closed) return;
+          closed = true;
+          if (subscriber) unsubscribeHub(subscriber);
+          subscriber = null;
+          openStreams.delete(closer);
+          try {
+            controller?.error(error);
+          } catch {
+            // Stream already closed.
+          }
+        },
+      };
+      subscribeHub(subscriber);
     },
     cancel() {
       cancelled = true;
+      finish(false);
       closer.abort();
     },
   });

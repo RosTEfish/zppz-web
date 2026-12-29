@@ -1,6 +1,7 @@
 import { BlobWriter, configure, Uint8ArrayReader, ZipWriter } from "@zip.js/zip.js";
 import type { components } from "./generated";
 import { API_PREFIX, apiRequest } from "./base";
+import { DOWNLOAD_CONFIRMATION_SECONDS, DOWNLOAD_COOKIE_PREFIX } from "../../../shared/contracts.ts";
 
 type DownloadPreparation = components["schemas"]["DownloadPreparation"];
 type DownloadTarget = Pick<DownloadPreparation, "download_url" | "file_name">;
@@ -17,9 +18,7 @@ function triggerBrowserDownload(preparation: DownloadTarget): void {
   anchor.remove();
 }
 
-/** Must match the backend confirmation cookie prefix and lifetime. */
-const DOWNLOAD_COOKIE_PREFIX = "zppz_download_";
-const DOWNLOAD_START_TIMEOUT_MS = 5 * 60 * 1000;
+const DOWNLOAD_START_TIMEOUT_MS = DOWNLOAD_CONFIRMATION_SECONDS * 1000;
 const DOWNLOAD_COOKIE_POLL_MS = 100;
 
 function createDownloadToken(): string {

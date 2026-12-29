@@ -9,6 +9,7 @@ import {
   type ZipDirectoryEntryExportOptions,
 } from "@zip.js/zip.js";
 import { ApiError } from "../../core/errors.ts";
+import { DOWNLOAD_CONFIRMATION_SECONDS, DOWNLOAD_COOKIE_PREFIX } from "../../../../shared/contracts.ts";
 
 export const DOWNLOAD_HEADERS = {
   "Cache-Control": "private, no-store",
@@ -16,8 +17,7 @@ export const DOWNLOAD_HEADERS = {
   "X-Accel-Buffering": "no",
 };
 export const DOWNLOAD_TOKEN_PATTERN = /^[a-f0-9]{32}$/;
-export const DOWNLOAD_COOKIE_PREFIX = "zppz_download_";
-export const DOWNLOAD_CONFIRMATION_SECONDS = 300;
+export { DOWNLOAD_COOKIE_PREFIX, DOWNLOAD_CONFIRMATION_SECONDS };
 export const MAX_BATCH_FILES = 500;
 export const MAX_BATCH_SOURCE_BYTES = 10 * 1024 * 1024 * 1024;
 

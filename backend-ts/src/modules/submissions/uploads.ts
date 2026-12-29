@@ -16,12 +16,7 @@ import { deleteObjectOrQueue, drainStorageDeletionsInBackground } from "../stora
 import { getObjectStore, materializedObject } from "../storage/objectStorage.ts";
 import { ActiveProcessingJobConflict, enqueueUploadJob, jobForIntent, promoteSubmission, serializeProcessingJob } from "./processing.ts";
 import { canManageSubmissions, eligibleSong, normalizeTrack, requireParticipant, requireSubmissionPhase } from "./support.ts";
-
-const ARCHIVE_CONTENT_TYPES: Record<string, string> = {
-  ".zip": "application/zip",
-  ".7z": "application/x-7z-compressed",
-  ".rar": "application/vnd.rar",
-};
+import { ARCHIVE_CONTENT_TYPES } from "../../../../shared/contracts.ts";
 
 export type UploadIntentInput = {
   file_name: string;
@@ -38,7 +33,7 @@ const loadIntent = (db: Database, id: unknown) => getRow(db, "SELECT * FROM subm
 
 export function archiveContentType(fileName: string): string {
   const suffix = extname(fileName).toLowerCase();
-  const contentType = ARCHIVE_CONTENT_TYPES[suffix];
+  const contentType = (ARCHIVE_CONTENT_TYPES as Record<string, string>)[suffix];
   if (!contentType) throw new ApiError(400, `不支持的文件类型：${suffix || "无扩展名"}`);
   return contentType;
 }

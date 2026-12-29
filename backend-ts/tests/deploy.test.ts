@@ -182,7 +182,7 @@ let brokenRelease = "";
 beforeAll(async () => {
   const stage = join(root, "stage");
   mkdirSync(stage);
-  for (const path of ["backend", "backend-ts", "banlist", "scripts"]) {
+  for (const path of ["backend", "backend-ts", "banlist", "scripts", "shared"]) {
     cpSync(join(REPO, path), join(stage, path), {
       recursive: true,
       filter: (source) => !/\/(node_modules|__pycache__|\.venv|tests)$|\.db$/.test(source),

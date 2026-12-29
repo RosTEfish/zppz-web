@@ -1,4 +1,4 @@
-import { createApp } from "../http/app.ts";
+import { createRoutesApp } from "../http/routes/index.ts";
 
 export type RouteOp = { method: string; path: string; hooks?: Record<string, unknown> };
 
@@ -10,7 +10,11 @@ function openApiPath(path: string): string {
   return path.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, "{$1}");
 }
 
-export function discoverBunRoutes(app = createApp({ skipSchemaCheck: true })): RouteOp[] {
+/**
+ * Route inventory from the route modules only. Does not call createApp, read
+ * settings, check migrations, or open the database.
+ */
+export function discoverBunRoutes(app = createRoutesApp()): RouteOp[] {
   const ops = new Map<string, RouteOp>();
   for (const route of app.routes) {
     const method = String(route.method ?? "").toUpperCase();

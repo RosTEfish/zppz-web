@@ -1,7 +1,7 @@
 import { z } from "zod";
+import { RESET_CONFIRMATION, ROTATE_CONFIRMATION } from "../../../shared/contracts.ts";
 
-export const RESET_CONFIRMATION = "清除全部数据";
-export const ROTATE_CONFIRMATION = "归档并开启新届";
+export { RESET_CONFIRMATION, ROTATE_CONFIRMATION };
 
 export const authSchema = z.object({
   mode: z.enum(["login", "register"]),

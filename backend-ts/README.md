@@ -30,3 +30,8 @@ Local Compose builds this tree for the API and workers. Production deploys
 use `scripts/deploy_remote.sh`, which starts Python unless `BACKEND_RUNTIME=bun`.
 `tests/deploy.test.ts` runs that script against a temporary directory with
 stand-ins for sudo, systemd and Python.
+
+OpenAPI is generated from the Elysia route declarations and the schemas in
+`src/openapi/`; `frontend check:api` exports that Bun-generated document.
+Upload, confirmation, track, and identity constants shared with the frontend
+live in the repository-root `shared/contracts.ts`.

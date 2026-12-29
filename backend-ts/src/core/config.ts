@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { ARCHIVE_UPLOAD_EXTENSIONS as SHARED_ARCHIVE_UPLOAD_EXTENSIONS, DEFAULT_MAX_UPLOAD_MB } from "../../../shared/contracts.ts";
 
-const ARCHIVE_UPLOAD_EXTENSIONS = new Set(["zip", "7z", "rar"]);
+const ARCHIVE_UPLOAD_EXTENSIONS = new Set<string>(SHARED_ARCHIVE_UPLOAD_EXTENSIONS);
 const TRUE_VALUES = new Set(["1", "true", "yes", "on"]);
 export const DEV_SECRET_DEFAULTS = new Set(["dev-only-secret-key-do-not-use-in-production"]);
 
@@ -151,7 +152,7 @@ export function getSettings(): Settings {
     dataDir,
     uploadsDir: resolve(dataDir, "uploads"),
     assetsDir: resolve(dataDir, "assets"),
-    maxUploadMb: envInt("MAX_UPLOAD_MB", 100),
+    maxUploadMb: envInt("MAX_UPLOAD_MB", DEFAULT_MAX_UPLOAD_MB),
     objectStorageBackend: env("OBJECT_STORAGE_BACKEND", "local").toLowerCase(),
     r2AccountId: env("R2_ACCOUNT_ID"),
     r2BucketName: env("R2_BUCKET_NAME"),

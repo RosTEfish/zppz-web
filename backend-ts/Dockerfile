@@ -23,6 +23,7 @@ WORKDIR /app/backend-ts
 RUN bun install --frozen-lockfile
 
 COPY --from=chart-validate /src/target/release/zppz-chart-validate /usr/local/bin/zppz-chart-validate
+COPY shared /app/shared
 COPY backend-ts /app/backend-ts
 COPY bg /app/bg
 COPY banlist /app/banlist

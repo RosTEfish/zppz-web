@@ -1,4 +1,6 @@
-export type Identity = "participant" | "audience" | "guest";
+import type { Identity } from "../../shared/contracts.ts";
+
+export type { Identity };
 
 export function identityLabel(identity?: string): string {
   if (identity === "participant") return "参赛者";

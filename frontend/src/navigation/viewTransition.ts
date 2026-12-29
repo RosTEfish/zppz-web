@@ -22,7 +22,16 @@ export function viewTransitionKind(to: To, fromPath = typeof window !== "undefin
   return "to-page";
 }
 
-/** View Transitions between shells (auth ↔ app) and in-app pages. */
+/**
+ * View Transitions between shells (auth ↔ app) and in-app pages.
+ *
+ * Kept custom instead of React Router's `viewTransition` option because the
+ * CSS rules in index.css key on `html[data-vt="to-auth|to-app|to-page"]`
+ * being present synchronously when `startViewTransition` snapshots the page.
+ * React Router's declarative BrowserRouter does not set that attribute or the
+ * transition kind before starting, so replacing this would change the
+ * navigation animation.
+ */
 export function navigateWithViewTransition(navigate: NavigateFunction, to: To, options?: NavigateOptions) {
   const kind = viewTransitionKind(to);
   const toPath = pathFromTo(to);

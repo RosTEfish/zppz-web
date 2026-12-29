@@ -1,89 +1,29 @@
-import type { Server } from "bun";
-import { Elysia, t, ValidationError } from "elysia";
-import { requireCurrentSessionBeforeValidation, requireRolesBeforeValidation } from "./authGuard.ts";
-import { existsSync, statSync } from "node:fs";
-import { extname, resolve, sep } from "node:path";
+import { Elysia, ValidationError } from "elysia";
 import { getSettings, validatePreview, validateWebhooks } from "../core/config.ts";
-import { ApiError, errorBody, validationError } from "../core/errors.ts";
-import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
-import { hashPassword, verifyAndUpdatePassword, verifyPassword } from "../core/password.ts";
-import {
-  ensureRoles,
-  issueSession,
-  loadUserByCode,
-  loadUserWithRoles,
-  optionalUser,
-  requireCurrentSession,
-  requireUser,
-  revokeRequestSession,
-  setUserRoles,
-} from "../core/session.ts";
-import { setSessionCookie } from "./cookies.ts";
-import { utcNowSqlite } from "../core/time.ts";
-import { USER_IDENTITIES, userPayload } from "../core/roles.ts";
+import { ApiError, errorBody } from "../core/errors.ts";
 import { checkSchemaCurrent } from "../db/migrate.ts";
-import { getDb, transaction } from "../db/client.ts";
-import {
-  clearLoginFailures,
-  clearPasswordChangeFailures,
-  loginRetryAfter,
-  passwordChangeRetryAfter,
-  recordLoginFailure,
-  recordPasswordChangeFailure,
-  recordRegistration,
-  registrationRetryAfter,
-} from "../modules/auth/rateLimit.ts";
+import { getDb } from "../db/client.ts";
 import { recordResponse } from "../modules/observability/contestSignals.ts";
 import { reportRequestError } from "../modules/observability/errorTracking.ts";
-import { assertSongPoolComplete, getDrawResults, serializeDrawAssignment } from "../modules/draw/service.ts";
-import { can, getPhaseStatus, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
-import { recordSources } from "../modules/realtime/outbox.ts";
-import { remainingRoutes } from "./remainingRoutes.ts";
-import { moreRoutes } from "./moreRoutes.ts";
 import { fastapiValidationDetail } from "./validation.ts";
-import { openApiCatalogText } from "../openapi/document.ts";
-import {
-  ANONYMOUS_BOOTSTRAP_CACHE_CONTROL,
-  FRONTEND_HTML_CACHE_CONTROL,
-  PUBLIC_API_CACHE_CONTROL,
-  TEXT_RESOURCE_CACHE_CONTROL,
-  currentEventId,
-  eventRead,
-  fileResponse,
-  frontendDist,
-  guessAvailability,
-  latestFile,
-  phaseSchedule,
-  requireRoles,
-  serializeSong,
-} from "./helpers.ts";
 import { gzipSync } from "node:zlib";
 import { rangedFileResponse } from "../modules/storage/downloads.ts";
-
-const ROBOTS_TXT_FALLBACK = "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin/\n";
-const LLMS_TXT_FALLBACK =
-  "# www.przppz.club\n\nZPPZ Arena is an event platform for music chart submissions, draws, and interaction.\n";
-
-function clientContext(request: Request, server: Server<unknown> | null): { ip: string; enforceIp: boolean } {
-  const settings = getSettings();
-  const peer = server?.requestIP(request)?.address ?? null;
-  const ip = resolveClientIp(peer, request.headers.get("x-forwarded-for"), request.headers.get("x-real-ip"), settings.trustedProxies);
-  return { ip, enforceIp: clientIpBudgetApplies(ip, settings.trustedProxies) };
-}
-
-function rejectLimited(retryAfter: number | null): void {
-  if (retryAfter == null) return;
-  throw new ApiError(429, "尝试次数过多，请稍后再试", { "Retry-After": String(retryAfter) });
-}
-
-function listBackgrounds() {
-  const dir = resolve(getSettings().assetsDir, "backgrounds");
-  if (!existsSync(dir)) return [];
-  return [...new Bun.Glob("*").scanSync({ cwd: dir })]
-    .filter((name) => [".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(extname(name).toLowerCase()))
-    .sort()
-    .map((file_name) => ({ file_name, url: `/api/v1/assets/backgrounds/${file_name}` }));
-}
+import { createAdminRoutes } from "./routes/admin.ts";
+import { createArchiveRoutes } from "./routes/archive.ts";
+import { createAssetsRoutes } from "./routes/assets.ts";
+import { createAuthRoutes } from "./routes/auth.ts";
+import { createBanlistRoutes } from "./routes/banlist.ts";
+import { createBootstrapRoutes } from "./routes/bootstrap.ts";
+import { createDrawRoutes } from "./routes/draw.ts";
+import { createEventsRoutes } from "./routes/events.ts";
+import { createFrontendRoutes } from "./routes/frontend.ts";
+import { createGuessGameRoutes } from "./routes/guessGame.ts";
+import { createMetaRoutes } from "./routes/meta.ts";
+import { createPreviewRoutes } from "./routes/preview.ts";
+import { createSongPoolRoutes } from "./routes/songPool.ts";
+import { createSubmissionRoutes } from "./routes/submissions.ts";
+import { createSwapRoutes } from "./routes/swap.ts";
+import { createWebhookRoutes } from "./routes/webhooks.ts";
 
 const CORS_METHODS = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY";
 type RegisteredRoute = { method: string; path: string };
@@ -314,266 +254,22 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         set.headers["access-control-allow-origin"] = origin;
       }
     })
-    .get("/health", () => ({ status: "ok" }))
-    .get("/api/v1/openapi.json", async () => new Response(await openApiCatalogText(), { headers: { "content-type": "application/json" } }))
-    .post("/api/v1/auth/register", async ({ request, server, set, body, cookie }) => {
-      const db = getDb();
-      const { ip, enforceIp } = clientContext(request, server);
-      if (enforceIp) {
-        rejectLimited(registrationRetryAfter(ip));
-        recordRegistration(ip);
-      }
-      const userCode = body.user_code.trim();
-      const qqId = body.qq_id.trim();
-      const password = body.password;
-      const identity = typeof body.identity === "string" ? body.identity : "audience";
-      if (!USER_IDENTITIES.has(identity)) throw new ApiError(400, "身份只能是 participant、audience 或 guest");
-      if (loadUserByCode(db, userCode)) throw new ApiError(409, "这个参赛 ID 已被注册");
-      const passwordHash = await hashPassword(password);
-      const { fresh, session } = transaction(db, () => {
-        if (loadUserByCode(db, userCode)) throw new ApiError(409, "这个参赛 ID 已被注册");
-        const roles = ensureRoles(db);
-        const finalIdentity = registrationWindowClosed(db) ? "guest" : identity;
-        const now = utcNowSqlite();
-        db.query(
-          "INSERT INTO users (user_code, qq_id, password_hash, identity, display_name, is_active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)",
-        ).run(userCode, qqId, passwordHash, finalIdentity, userCode, now, now);
-        const user = loadUserByCode(db, userCode)!;
-        setUserRoles(db, user.id, [roles[finalIdentity]!.id]);
-        const fresh = loadUserWithRoles(db, user.id)!;
-        return { fresh, session: issueSession(db, fresh) };
-      });
-      set.status = 201;
-      setSessionCookie(cookie, session.token);
-      return { user: userPayload(fresh) };
-    }, {
-      body: t.Object({
-        user_code: t.String({ minLength: 2, maxLength: 64 }),
-        qq_id: t.String({ minLength: 1, maxLength: 32 }),
-        password: t.String({ minLength: 6, maxLength: 128 }),
-        identity: t.Optional(t.String()),
-      }),
-    })
-    .post("/api/v1/auth/login", async ({ request, server, body, cookie }) => {
-      const db = getDb();
-      const { ip, enforceIp } = clientContext(request, server);
-      const userCode = body.user_code;
-      const password = body.password;
-      rejectLimited(loginRetryAfter(ip, userCode, enforceIp));
-      const user = loadUserByCode(db, userCode);
-      const verified = user ? await verifyAndUpdatePassword(password, user.password_hash) : { ok: false, updatedHash: null };
-      if (!user || !verified.ok) {
-        recordLoginFailure(ip, userCode, enforceIp);
-        throw new ApiError(401, "账号或密码不正确");
-      }
-      if (!user.is_active) throw new ApiError(403, "账号已停用");
-      clearLoginFailures(ip, userCode);
-      const session = transaction(db, () => {
-        if (verified.updatedHash) {
-          db.query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").run(verified.updatedHash, utcNowSqlite(), user.id);
-        }
-        return issueSession(db, user);
-      });
-      setSessionCookie(cookie, session.token);
-      return { user: userPayload(loadUserWithRoles(db, user.id)!) };
-    }, { body: t.Object({ user_code: t.String(), password: t.String() }) })
-    .post("/api/v1/auth/logout", ({ request, cookie }) => {
-      const db = getDb();
-      revokeRequestSession(db, request);
-      setSessionCookie(cookie, null);
-      return { message: "已退出登录" };
-    })
-    .get("/api/v1/auth/me", ({ request }) => {
-      const user = requireUser(getDb(), request);
-      return { user: userPayload(user) };
-    })
-    .put("/api/v1/auth/me", async ({ request, body }) => {
-      const db = getDb();
-      const user = requireUser(db, request);
-      const displayName = body.display_name.trim();
-      if (!displayName) throw validationError(["显示名不能为空"]);
-      if (displayName.length > 100) throw validationError(["显示名不能超过 100 个字符"]);
-      const identity = body.identity;
-      if (!USER_IDENTITIES.has(identity)) throw validationError(["identity is invalid"]);
-      if (identity !== user.identity && getPhaseStatus(db).active_phase !== "registration") {
-        throw new ApiError(409, "仅报名阶段可以修改参赛身份");
-      }
-      transaction(db, () => {
-        const roles = ensureRoles(db);
-        db.query("UPDATE users SET display_name = ?, identity = ?, updated_at = ? WHERE id = ?").run(displayName, identity, utcNowSqlite(), user.id);
-        const preserved = user.roles.filter((role) => !USER_IDENTITIES.has(role.name)).map((role) => role.id);
-        setUserRoles(db, user.id, [...preserved, roles[identity]!.id]);
-      });
-      return { user: userPayload(loadUserWithRoles(db, user.id)!) };
-    }, {
-      // FastAPI resolves auth dependencies before validating the body.
-      transform: ({ request }) => {
-        requireUser(getDb(), request);
-      },
-      body: t.Object({ display_name: t.String(), identity: t.String() }),
-    })
-    .post("/api/v1/auth/change-password", async ({ request, server, body }) => {
-      const db = getDb();
-      const current = requireCurrentSession(db, request);
-      const { ip, enforceIp } = clientContext(request, server);
-      rejectLimited(passwordChangeRetryAfter(ip, current.user.user_code, enforceIp));
-      const oldPassword = body.old_password;
-      const newPassword = body.new_password;
-      if (!(await verifyPassword(oldPassword, current.user.password_hash))) {
-        recordPasswordChangeFailure(ip, current.user.user_code, enforceIp);
-        throw new ApiError(400, "旧密码不正确");
-      }
-      clearPasswordChangeFailures(ip, current.user.user_code);
-      const passwordHash = await hashPassword(newPassword);
-      transaction(db, () => {
-        db.query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").run(passwordHash, utcNowSqlite(), current.user.id);
-        db.query("DELETE FROM user_sessions WHERE user_id = ? AND id != ?").run(current.user.id, current.session.id);
-      });
-      return { message: "密码已更新" };
-    }, { ...requireCurrentSessionBeforeValidation(), body: t.Object({ old_password: t.String(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) })
-    .get("/api/v1/bootstrap", ({ request, set }) => {
-      const db = getDb();
-      const user = optionalUser(db, request);
-      set.headers.vary = "Cookie";
-      set.headers["cache-control"] = user ? "private, no-store" : ANONYMOUS_BOOTSTRAP_CACHE_CONTROL;
-      const eventId = currentEventId(db);
-      return {
-        event: eventRead(db, eventId),
-        user: user ? userPayload(user) : null,
-        phases: phaseSchedule(db),
-        guess_availability: guessAvailability(db),
-        backgrounds: listBackgrounds(),
-      };
-    })
-    .get("/api/v1/guess-game/availability", ({ set }) => {
-      set.headers["cache-control"] = PUBLIC_API_CACHE_CONTROL;
-      return guessAvailability(getDb());
-    })
-    .get("/api/v1/events/current", ({ set }) => {
-      set.headers["cache-control"] = PUBLIC_API_CACHE_CONTROL;
-      const db = getDb();
-      return eventRead(db, currentEventId(db));
-    })
-    .get("/api/v1/event/phases", ({ set }) => {
-      set.headers["cache-control"] = PUBLIC_API_CACHE_CONTROL;
-      return phaseSchedule(getDb());
-    })
-    .put("/api/v1/admin/events/current", async ({ request, body }) => {
-      const db = getDb();
-      requireRoles(requireUser(db, request), ["admin"]);
-      const eventId = currentEventId(db);
-      transaction(db, () => {
-        if (can(getPhaseStatus(db), "submission")) {
-          assertSongPoolComplete(db, eventId, { participant: body.participant_song_limit, audience: body.audience_song_limit });
-        }
-        db.query("UPDATE events SET name = ?, updated_at = ? WHERE id = ?").run(body.name, utcNowSqlite(), eventId);
-        db.query(
-          `UPDATE event_settings SET participant_song_limit=?, audience_song_limit=?, draw_songs_per_participant=?, true_love_vote_limit_below_14=?, true_love_vote_limit_at_least_14=?, funny_vote_limit=?, announcement_text=?, updated_at=? WHERE event_id=?`,
-        ).run(
-          Number(body.participant_song_limit),
-          Number(body.audience_song_limit),
-          Number(body.draw_songs_per_participant),
-          Number(body.true_love_vote_limit_below_14),
-          Number(body.true_love_vote_limit_at_least_14),
-          Number(body.funny_vote_limit),
-          String(body.announcement_text ?? ""),
-          utcNowSqlite(),
-          eventId,
-        );
-        recordSources(db, "contest.updated", ["Event", "EventSetting"]);
-      });
-      return eventRead(db, eventId);
-    }, {
-      ...requireRolesBeforeValidation("admin"),
-      body: t.Object({
-        name: t.String({ minLength: 1, maxLength: 200 }),
-        participant_song_limit: t.Integer({ minimum: 0, maximum: 50 }),
-        audience_song_limit: t.Integer({ minimum: 0, maximum: 50 }),
-        draw_songs_per_participant: t.Integer({ minimum: 1, maximum: 10 }),
-        true_love_vote_limit_below_14: t.Integer({ minimum: 0, maximum: 50 }),
-        true_love_vote_limit_at_least_14: t.Integer({ minimum: 0, maximum: 50 }),
-        funny_vote_limit: t.Integer({ minimum: 0, maximum: 50 }),
-        announcement_text: t.Optional(t.String()),
-      }),
-    })
-    .get("/api/v1/assets/rule", () => {
-      const file = latestFile("rules", new Set([".pdf"]));
-      return { available: Boolean(file), file_name: file ? file.split("/").at(-1) : "", url: file ? "/api/v1/assets/rule/download" : "" };
-    })
-    .get("/api/v1/assets/backgrounds", () => listBackgrounds())
-    .get("/api/v1/admin/stats", ({ request }) => {
-      const db = getDb();
-      requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
-      const eventId = currentEventId(db);
-      const count = (sql: string, ...params: Array<string | number>) => (db.query(sql).get(...params) as { n: number }).n;
-      return {
-        users: count("SELECT COUNT(*) AS n FROM users"),
-        songs: count("SELECT COUNT(*) AS n FROM songs WHERE event_id = ?", eventId),
-        assignments: count("SELECT COUNT(*) AS n FROM draw_assignments WHERE event_id = ?", eventId),
-        submissions: count("SELECT COUNT(*) AS n FROM submissions WHERE event_id = ?", eventId),
-        guess_charts: count("SELECT COUNT(*) AS n FROM guess_charts WHERE event_id = ?", eventId),
-      };
-    })
-    .get("/api/v1/admin/users", ({ request }) => {
-      const db = getDb();
-      requireRoles(requireUser(db, request), ["admin"]);
-      const users = db.query("SELECT id FROM users ORDER BY created_at DESC").all() as Array<{ id: number }>;
-      return users.map((row) => userPayload(loadUserWithRoles(db, row.id)!));
-    })
-    .get("/api/v1/song-pool/me", ({ request }) => {
-      const db = getDb();
-      const user = requireUser(db, request);
-      const eventId = currentEventId(db);
-      const songs = db
-        .query("SELECT * FROM songs WHERE event_id = ? AND submitted_by_id = ? ORDER BY created_at DESC")
-        .all(eventId, user.id) as Array<Record<string, unknown>>;
-      return songs.map((song) => serializeSong(db, song));
-    })
-    .get("/api/v1/draw/results", ({ request }) => {
-      const db = getDb();
-      const user = requireUser(db, request);
-      return getDrawResults(db, user.id).map((row) => serializeDrawAssignment(db, row, false));
-    })
-    .get("/", () => {
-      const index = resolve(frontendDist(), "index.html");
-      if (existsSync(index)) return fileResponse(index, { "cache-control": FRONTEND_HTML_CACHE_CONTROL }, "text/html; charset=utf-8");
-      return { message: "Frontend build not found. Run `cd frontend && bun run build`." };
-    })
-    .get("/robots.txt", () => {
-      const file = resolve(frontendDist(), "robots.txt");
-      if (existsSync(file)) return fileResponse(file, { "cache-control": TEXT_RESOURCE_CACHE_CONTROL }, "text/plain; charset=utf-8");
-      return new Response(ROBOTS_TXT_FALLBACK, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": TEXT_RESOURCE_CACHE_CONTROL } });
-    })
-    .get("/llms.txt", () => {
-      const file = resolve(frontendDist(), "llms.txt");
-      if (existsSync(file)) return fileResponse(file, { "cache-control": TEXT_RESOURCE_CACHE_CONTROL }, "text/plain; charset=utf-8");
-      return new Response(LLMS_TXT_FALLBACK, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": TEXT_RESOURCE_CACHE_CONTROL } });
-    })
-    .get("/assets/*", ({ params, set }) => {
-      const root = resolve(frontendDist(), "assets");
-      const rel = String((params as { "*": string })["*"] ?? "");
-      const file = resolve(root, rel);
-      if (!file.startsWith(`${root}${sep}`) || !existsSync(file) || !statSync(file).isFile()) {
-        set.status = 404;
-        return errorBody("Not Found");
-      }
-      const headers: Record<string, string> = { "cache-control": "public, max-age=31536000, immutable" };
-      if ([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".pdf", ".zip", ".7z", ".rar"].includes(extname(file).toLowerCase())) {
-        headers["content-encoding"] = "identity";
-      }
-      return fileResponse(file, headers);
-    })
-    .use(remainingRoutes)
-    .use(moreRoutes)
-    .get("/*", ({ path, set }) => {
-      if (path.startsWith("/api/")) {
-        set.status = 404;
-        return errorBody("Not found");
-      }
-      const index = resolve(frontendDist(), "index.html");
-      if (existsSync(index)) return fileResponse(index, { "cache-control": FRONTEND_HTML_CACHE_CONTROL }, "text/html; charset=utf-8");
-      return { message: "Frontend build not found. Run `cd frontend && bun run build`." };
-    });
+    .use(createMetaRoutes())
+    .use(createAuthRoutes())
+    .use(createBootstrapRoutes())
+    .use(createEventsRoutes())
+    .use(createAssetsRoutes())
+    .use(createSongPoolRoutes())
+    .use(createDrawRoutes())
+    .use(createBanlistRoutes())
+    .use(createGuessGameRoutes())
+    .use(createArchiveRoutes())
+    .use(createSubmissionRoutes())
+    .use(createSwapRoutes())
+    .use(createPreviewRoutes())
+    .use(createWebhookRoutes())
+    .use(createAdminRoutes())
+    .use(createFrontendRoutes());
 
   registeredRoutes = app.routes.map((route) => ({ method: String(route.method), path: String(route.path) }));
   return app;

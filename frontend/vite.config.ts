@@ -1,4 +1,5 @@
 import react from '@vitejs/plugin-react';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 
 export default defineConfig(() => ({
@@ -7,6 +8,8 @@ export default defineConfig(() => ({
     plugins: [react()],
     server: {
       hmr: process.env.DISABLE_HMR !== 'true',
+      // The browser bundle imports shared constants from ../shared.
+      fs: { allow: [fileURLToPath(new URL('..', import.meta.url))] },
       proxy: {
         '/api': 'http://127.0.0.1:8000',
       },
