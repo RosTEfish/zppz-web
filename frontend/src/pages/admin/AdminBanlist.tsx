@@ -7,6 +7,7 @@ import { api, type BanImportPreviewRead, type BanImportRead } from "../../api/v1
 import { ResourceState, useApiResource } from "../../components/PagePrimitives";
 import { queryKeys } from "../../api/queryKeys";
 import { dataGridZhCN } from "../../components/dataGridLocale";
+import { formatTime } from "../../utils/time";
 
 
 function statusLabel(status: string): string {
@@ -32,7 +33,7 @@ export default function AdminBanlist() {
     { field: "file_name", headerName: "文件", minWidth: 220, flex: 1, renderCell: ({ row }) => <Stack sx={{ justifyContent: "center", height: "100%" }}><Typography variant="body2" sx={{ fontWeight: 700 }}>{row.file_name}</Typography><Typography variant="caption" color="text.secondary">SHA-256 {row.file_sha256.slice(0, 12)}…</Typography></Stack> },
     { field: "status", headerName: "状态", width: 130, renderCell: ({ row }) => <Chip size="small" color={row.status === "published" ? "success" : "default"} icon={row.status === "published" ? <Check size={14} /> : undefined} label={statusLabel(row.status)} /> },
     { field: "entry_count", headerName: "曲目数", width: 100 },
-    { field: "created_at", headerName: "上传时间", minWidth: 180, flex: 0.6, valueFormatter: (value) => new Date(String(value)).toLocaleString("zh-CN", { hour12: false }) },
+    { field: "created_at", headerName: "上传时间", minWidth: 180, flex: 0.6, valueFormatter: (value) => formatTime(String(value)) },
     { field: "actions", headerName: "操作", width: 130, sortable: false, filterable: false, renderCell: ({ row }) => <Button size="small" aria-label={`查看 ${row.file_name} 预览`} startIcon={<Eye size={15} />} onClick={() => void showPreview(row.id)}>查看预览</Button> },
   ], []);
 

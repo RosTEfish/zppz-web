@@ -10,13 +10,13 @@ import { api, type AdminResetResponse, type EventRotateResponse, type EventUpdat
 import { LoadingBlock } from "../../components/PagePrimitives";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfig } from "../../contexts/ConfigContext";
-import { eventRotateSchema, eventSettingsSchema, resetConfirmationSchema, type EventRotateFormValues } from "../../forms/schemas";
+import { eventRotateSchema, eventSettingsSchema, RESET_CONFIRMATION, ROTATE_CONFIRMATION, resetConfirmationSchema, type EventRotateFormValues } from "../../forms/schemas";
 
 type ResetForm = { confirmation: string };
 
 export default function AdminSettings() {
   const { enqueueSnackbar } = useSnackbar();
-  const { event, refreshConfig } = useConfig();
+  const { event, applyEvent, refreshConfig } = useConfig();
   const { logout } = useAuth();
   const navigate = useNavigate();
   const [error, setError] = useState("");
@@ -33,8 +33,8 @@ export default function AdminSettings() {
     mode: "onChange",
     defaultValues: { name: "", slug: "", confirmation: "" },
   });
-  const resetReady = resetForm.watch("confirmation") === "清除全部数据";
-  const rotateReady = rotateForm.watch("confirmation") === "归档并开启新届";
+  const resetReady = resetForm.watch("confirmation") === RESET_CONFIRMATION;
+  const rotateReady = rotateForm.watch("confirmation") === ROTATE_CONFIRMATION;
 
   useEffect(() => {
     if (!event) return;
@@ -55,8 +55,8 @@ export default function AdminSettings() {
   const save = handleSubmit(async (form) => {
     setError("");
     try {
-      await api.updateEvent(form);
-      await refreshConfig();
+      const saved = await api.updateEvent(form);
+      await applyEvent(saved);
       reset(form);
       enqueueSnackbar("赛事设置已保存", { variant: "success" });
     } catch (err) {

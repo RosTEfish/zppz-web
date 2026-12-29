@@ -18,8 +18,9 @@ export interface SubmissionUploadOptions {
   onProgress?: (progress: SubmissionUploadProgress) => void;
 }
 
-const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
-const ARCHIVE_CONTENT_TYPES: Record<string, string> = {
+/** Must stay in sync with backend MAX_UPLOAD_MB and archive content types. */
+export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+export const ARCHIVE_CONTENT_TYPES: Record<string, string> = {
   ".zip": "application/zip",
   ".7z": "application/x-7z-compressed",
   ".rar": "application/vnd.rar",
@@ -71,7 +72,7 @@ function putSubmissionFile(
     xhr.upload.onprogress = (event) => {
       const now = performance.now();
       samples.push({ at: now, loaded: event.loaded });
-      while (samples.length > 1 && samples[0].at < now - 3000) samples.shift();
+      while (samples.length > 1 && samples[0]!.at < now - 3000) samples.shift();
       if (now - lastUiUpdate < 250 && event.loaded < event.total) return;
       lastUiUpdate = now;
       const first = samples[0];
@@ -115,6 +116,38 @@ function putSubmissionFile(
   });
 }
 
+function intentPaths(intentId: string, adminSubmissionId?: number) {
+  const base = adminSubmissionId === undefined
+    ? `/submissions/upload-intents/${intentId}`
+    : `/admin/submissions/upload-intents/${intentId}`;
+  return {
+    item: base,
+    complete: `${base}/complete`,
+    status: `${base}/status`,
+  };
+}
+
+/** Recover a durable job if the complete response was lost after the server enqueued it. */
+async function completeOrRecover(paths: ReturnType<typeof intentPaths>, completionError: unknown): Promise<SubmissionProcessingJob> {
+  const readStatus = async () => {
+    try {
+      return await apiRequest<SubmissionProcessingJob>(paths.status, { cache: "no-store" });
+    } catch {
+      return null;
+    }
+  };
+  const existing = await readStatus();
+  if (existing) return existing;
+  try {
+    await apiRequest<void>(paths.item, { method: "DELETE" });
+  } catch {
+    // Already processing: the status endpoint below may still return the job.
+  }
+  const afterCancel = await readStatus();
+  if (afterCancel) return afterCancel;
+  throw completionError;
+}
+
 export async function uploadSubmissionThroughIntent(
   payload: Record<string, unknown>,
   file: File,
@@ -131,47 +164,20 @@ export async function uploadSubmissionThroughIntent(
     etaSeconds: null,
   });
   const metadata = { ...payload, file_name: file.name, file_size: file.size, content_type };
-  const base = adminSubmissionId === undefined
+  const createBase = adminSubmissionId === undefined
     ? "/submissions/upload-intents"
     : `/admin/submissions/${adminSubmissionId}/upload-intents`;
-  const intent = await apiRequest<SubmissionUploadIntent>(base, { method: "POST", body: JSON.stringify(metadata) });
+  const intent = await apiRequest<SubmissionUploadIntent>(createBase, { method: "POST", body: JSON.stringify(metadata) });
+  const paths = intentPaths(intent.id, adminSubmissionId);
   try {
     await putSubmissionFile(intent, file, options);
   } catch (error) {
-    const cancelPath = adminSubmissionId === undefined
-      ? `/submissions/upload-intents/${intent.id}`
-      : `/admin/submissions/upload-intents/${intent.id}`;
-    await apiRequest<void>(cancelPath, { method: "DELETE" }).catch(() => undefined);
+    await apiRequest<void>(paths.item, { method: "DELETE" }).catch(() => undefined);
     throw error;
   }
-  const completePath = adminSubmissionId === undefined
-    ? `/submissions/upload-intents/${intent.id}/complete`
-    : `/admin/submissions/upload-intents/${intent.id}/complete`;
-  const statusPath = adminSubmissionId === undefined
-    ? `/submissions/upload-intents/${intent.id}/status`
-    : `/admin/submissions/upload-intents/${intent.id}/status`;
-  const cancelPath = adminSubmissionId === undefined
-    ? `/submissions/upload-intents/${intent.id}`
-    : `/admin/submissions/upload-intents/${intent.id}`;
   try {
-    return await apiRequest<SubmissionProcessingJob>(completePath, { method: "POST" });
+    return await apiRequest<SubmissionProcessingJob>(paths.complete, { method: "POST" });
   } catch (completionError) {
-    // The server may have enqueued the durable job even if the complete response
-    // never reached the browser. Prefer recovering that job over showing a false
-    // failure while the card keeps spinning on "正在校验并解析谱面".
-    try {
-      return await apiRequest<SubmissionProcessingJob>(statusPath, { cache: "no-store" });
-    } catch {
-      try {
-        await apiRequest<void>(cancelPath, { method: "DELETE" });
-      } catch {
-        try {
-          return await apiRequest<SubmissionProcessingJob>(statusPath, { cache: "no-store" });
-        } catch {
-          throw completionError;
-        }
-      }
-      throw completionError;
-    }
+    return completeOrRecover(paths, completionError);
   }
 }

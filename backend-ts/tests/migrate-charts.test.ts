@@ -9,7 +9,7 @@ import { prepareDatabase } from "../src/db/prepare.ts";
 import { utcNowSqlite } from "../src/core/time.ts";
 import { migrateExtractedCharts } from "../src/modules/storage/chartMigration.ts";
 import { isExtractedStorage, verifyExtractedChart } from "../src/modules/storage/chartStorage.ts";
-import { buildZip } from "../src/modules/storage/downloads.ts";
+import { buildZip } from "./zip.ts";
 import { resetObjectStore } from "../src/modules/storage/objectStorage.ts";
 
 const TRACK_MP3 = Buffer.concat([Buffer.from("FFFB9064", "hex"), Buffer.alloc(413), Buffer.from("FFFB9064", "hex"), Buffer.alloc(413)]);

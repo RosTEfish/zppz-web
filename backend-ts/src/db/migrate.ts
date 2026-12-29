@@ -1,5 +1,5 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve, basename } from "node:path";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import type { Database } from "bun:sqlite";
 import { getSettings } from "../core/config.ts";
 import { utcNowSqlite } from "../core/time.ts";
@@ -8,6 +8,7 @@ import { columnNames, tableExists } from "./client.ts";
 export const LATEST_REVISION = "0021_domain_events";
 
 const MIGRATIONS_DIR = resolve(import.meta.dir, "../../migrations");
+const GUESS_COVER_PREFIX = "/api/v1/assets/guess-covers/";
 
 export function listMigrationFiles(): string[] {
   return readdirSync(MIGRATIONS_DIR)
@@ -15,47 +16,31 @@ export function listMigrationFiles(): string[] {
     .sort();
 }
 
-function splitSql(sql: string): string[] {
-  return sql
-    .split(";")
-    .map((part) =>
-      part
-        .split("\n")
-        .filter((line) => !line.trim().startsWith("--"))
-        .join("\n")
-        .trim(),
-    )
-    .filter(Boolean);
-}
-
-function ignoreSqliteError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    message.includes("duplicate column name") ||
-    message.includes("already exists") ||
-    message.includes("no such column")
-  );
-}
-
-function execStatement(db: Database, statement: string): void {
+function safeUnlink(root: string, relativePath: string): void {
+  if (!relativePath) return;
   try {
-    db.exec(statement);
-  } catch (error) {
-    if (!ignoreSqliteError(error)) throw error;
+    const base = resolve(root);
+    const target = resolve(base, relativePath);
+    const rel = relative(base, target);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return;
+    rmSync(target, { force: true });
+  } catch {
+    // File cleanup is best-effort, matching Alembic 0002.
   }
 }
 
-function purgeLegacySubmissions(db: Database): void {
+export function purgeLegacySubmissions(db: Database): void {
   if (!tableExists(db, "events") || !tableExists(db, "submissions")) return;
   const events = db.query("SELECT id FROM events WHERE is_current = 1").all() as Array<{ id: number }>;
-  const dataDir = getSettings().dataDir;
+  const dataDir = resolve(getSettings().dataDir);
   const hasSource = columnNames(db, "submissions").has("source_song_id");
+  const hasTrack = columnNames(db, "submissions").has("track");
   for (const event of events) {
-    const submissions = (
-      hasSource
-        ? db.query("SELECT id, storage_path, track FROM submissions WHERE event_id = ? AND source_song_id IS NULL").all(event.id)
-        : db.query("SELECT id, storage_path, 'normal' AS track FROM submissions WHERE event_id = ?").all(event.id)
-    ) as Array<{ id: number; storage_path: string; track: string }>;
+    const legacyFilter = hasSource ? " AND source_song_id IS NULL" : "";
+    const trackColumn = hasTrack ? "track" : "'normal' AS track";
+    const submissions = db
+      .query(`SELECT id, storage_path, ${trackColumn} FROM submissions WHERE event_id = ?${legacyFilter}`)
+      .all(event.id) as Array<{ id: number; storage_path: string; track: string }>;
     const jRows = tableExists(db, "j_track_submissions")
       ? (db.query("SELECT id, storage_path FROM j_track_submissions WHERE event_id = ?").all(event.id) as Array<{
           id: number;
@@ -64,6 +49,7 @@ function purgeLegacySubmissions(db: Database): void {
       : [];
     const keys = new Set(submissions.map((row) => `${row.track || "normal"}:${row.id}`));
     for (const row of jRows) keys.add(`j:${row.id}`);
+    let chartRows: Array<{ id: number; cover_path: string; source_submission_type: string; source_submission_id: number }> = [];
     if (tableExists(db, "guess_charts")) {
       const charts = db
         .query(
@@ -76,6 +62,7 @@ function purgeLegacySubmissions(db: Database): void {
         source_submission_id: number;
       }>;
       const matched = charts.filter((row) => keys.has(`${row.source_submission_type}:${row.source_submission_id}`));
+      chartRows = matched;
       const ids = matched.map((row) => row.id);
       if (ids.length) {
         const list = ids.join(",");
@@ -102,38 +89,49 @@ function purgeLegacySubmissions(db: Database): void {
       db.query("DELETE FROM j_track_submissions WHERE event_id = ?").run(event.id);
     }
     for (const path of [...submissions, ...jRows].map((row) => row.storage_path).filter(Boolean)) {
-      try {
-        const absolute = resolve(dataDir, path);
-        if (absolute.startsWith(dataDir)) {
-          Bun.file(absolute);
-        }
-      } catch {
-        // File cleanup is best-effort, matching Alembic 0002.
+      safeUnlink(dataDir, path);
+    }
+    for (const chart of chartRows) {
+      if (chart.cover_path.startsWith(GUESS_COVER_PREFIX)) {
+        safeUnlink(dataDir, `assets/guess-covers/${basename(chart.cover_path.slice(GUESS_COVER_PREFIX.length))}`);
       }
     }
   }
 }
 
+const LEGACY_PHASE_COLUMNS = [
+  "registration_deadline",
+  "submission_deadline",
+  "guess_game_open_at",
+  "submissions_open",
+  "guess_game_visible",
+];
+
 function dropLegacyPhaseColumns(db: Database): void {
   const columns = columnNames(db, "event_settings");
-  const legacy = [
-    "registration_deadline",
-    "submission_deadline",
-    "guess_game_open_at",
-    "submissions_open",
-    "guess_game_visible",
-  ];
-  if (![...legacy].some((name) => columns.has(name))) return;
-  // SQLite cannot drop columns portably on older versions; rebuild is handled by leaving unused columns
-  // only when DROP COLUMN is unavailable. Prefer DROP COLUMN when present.
-  for (const name of legacy) {
+  for (const name of LEGACY_PHASE_COLUMNS) {
     if (!columns.has(name)) continue;
-    try {
-      db.exec(`ALTER TABLE event_settings DROP COLUMN ${name}`);
-    } catch {
-      // Keep going; the application no longer reads these columns.
-    }
+    db.exec(`ALTER TABLE event_settings DROP COLUMN ${name}`);
   }
+}
+
+/** 0003 repairs partially applied submission columns; only add what is missing. */
+function applySchemaRepair(db: Database): void {
+  const columns = columnNames(db, "submissions");
+  if (!columns.has("source_song_id")) db.exec("ALTER TABLE submissions ADD COLUMN source_song_id INTEGER");
+  if (!columns.has("source_kind")) db.exec("ALTER TABLE submissions ADD COLUMN source_kind VARCHAR(20) NOT NULL DEFAULT ''");
+  if (!columns.has("track")) db.exec("ALTER TABLE submissions ADD COLUMN track VARCHAR(20) NOT NULL DEFAULT 'normal'");
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_submission_event_user_j_track ON submissions (event_id, user_id) WHERE track = 'j';
+    CREATE INDEX IF NOT EXISTS ix_submissions_source_song_id ON submissions (source_song_id);
+  `);
+}
+
+function applyRemoveLegacyPhaseSettings(db: Database, sql: string): void {
+  const columns = columnNames(db, "event_settings");
+  // The update only makes sense when both legacy columns exist, matching Alembic 0009.
+  if (columns.has("submissions_open") && columns.has("guess_game_open_at")) db.exec(sql);
+  dropLegacyPhaseColumns(db);
 }
 
 export function ensureMigrationsTable(db: Database): void {
@@ -202,12 +200,9 @@ export function migrate(db: Database): string[] {
     db.exec("BEGIN");
     try {
       if (id === "0002_submission_targets") purgeLegacySubmissions(db);
-      if (id === "0009_remove_legacy_phase_settings" && columnNames(db, "event_settings").has("submissions_open")) {
-        for (const statement of splitSql(sql)) execStatement(db, statement);
-        dropLegacyPhaseColumns(db);
-      } else if (id !== "0009_remove_legacy_phase_settings") {
-        for (const statement of splitSql(sql)) execStatement(db, statement);
-      }
+      if (id === "0003_schema_repair") applySchemaRepair(db);
+      else if (id === "0009_remove_legacy_phase_settings") applyRemoveLegacyPhaseSettings(db, sql);
+      else db.exec(sql);
       record(db, id);
       db.exec("COMMIT");
       ran.push(id);

@@ -23,11 +23,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const { data: bootstrap, isLoading: loading, mutate } = useBootstrap();
   const user = bootstrap?.user ?? null;
 
+  const applyUser = useCallback(async (next: UserRead) => {
+    await mutate((current) => current ? { ...current, user: next } : current, { revalidate: !bootstrap });
+  }, [bootstrap, mutate]);
+
   const login = useCallback(async (id: string, password: string) => {
     const data = await api.login(id, password);
-    await mutate((current) => current ? { ...current, user: data.user } : current, { revalidate: !bootstrap });
+    await applyUser(data.user);
     return data;
-  }, [bootstrap, mutate]);
+  }, [applyUser]);
 
   const logout = useCallback(async () => {
     try {
@@ -39,9 +43,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const register = useCallback(async (id: string, qq: string, password: string, identity = "audience") => {
     const data = await api.register(id, qq, password, identity);
-    await mutate((current) => current ? { ...current, user: data.user } : current, { revalidate: !bootstrap });
+    await applyUser(data.user);
     return data;
-  }, [bootstrap, mutate]);
+  }, [applyUser]);
 
   const changePassword = useCallback(async (oldPassword: string, newPassword: string, confirmPassword?: string) => {
     if (confirmPassword !== undefined && newPassword !== confirmPassword) {
@@ -52,9 +56,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updateProfile = useCallback(async (displayName: string, identity: Identity) => {
     const data = await api.updateProfile(displayName, identity);
-    await mutate((current) => current ? { ...current, user: data.user } : current, { revalidate: !bootstrap });
+    await applyUser(data.user);
     return data;
-  }, [bootstrap, mutate]);
+  }, [applyUser]);
 
   const value = useMemo(
     () => ({

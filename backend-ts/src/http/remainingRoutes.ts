@@ -14,9 +14,10 @@ import { getSettings } from "../core/config.ts";
 import { allRows, getDb, getRow, transaction, type Row } from "../db/client.ts";
 import { can, getPhaseStatus } from "../modules/events/phasePolicy.ts";
 import { updatePhaseSchedule } from "../modules/events/schedule.ts";
+import { createEventWithDefaults } from "../modules/events/defaults.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { checkSong, createBanImport, enforceQueryRateLimit, enforceSongAllowed, normalizeText, publishBanImport, searchBanEntries, serializeImport, serializePreview } from "../modules/banlist/service.ts";
-import { drawForUser, ensureGlobalDraw, getDrawResults, runDraw } from "../modules/draw/service.ts";
+import { drawForUser, ensureGlobalDraw, getDrawResults, runDraw, serializeDrawAssignment } from "../modules/draw/service.ts";
 import { mySwapPayload, rollForUser, swapAudit } from "../modules/swap/service.ts";
 import { eventStreamResponse } from "../modules/realtime/stream.ts";
 import { cancelProcessingJob, listVisibleJobs, serializeProcessingJob } from "../modules/submissions/processing.ts";
@@ -24,7 +25,7 @@ import { deleteSubmissions, eligibleSong, normalizeTrack, requireParticipant, re
 import { cancelIntent, completeLegacyUpload, confirmIntent, createParticipantIntent, formFlag, intentStatus, writeLocalIntentContent } from "../modules/submissions/uploads.ts";
 import { drainStorageDeletions, enqueueStorageDeletion } from "../modules/storage/chartStorage.ts";
 import { getObjectStore } from "../modules/storage/objectStorage.ts";
-import { fileDownloadDisposition, MAX_BATCH_FILES, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
+import { contentDisposition, MAX_BATCH_FILES, parseCsvIds, requireDownloadToken } from "../modules/storage/downloads.ts";
 import { ensureCoverThumbnail } from "../modules/assets/sync.ts";
 import { authorGuessState, designerGuessOverview, setAuthorGuess, visibleChart } from "../modules/guessGame/service.ts";
 import { chartPreviewManifest, manifestPayload, preparePreviewManifest } from "../modules/preview/service.ts";
@@ -44,26 +45,14 @@ import {
   webhookAssetResponse,
 } from "../modules/webhooks/service.ts";
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
+import { assetIdParam, chartIdParam, fileParam, importIdParam, integrationIdParam, intentParam, jobParam, requestIdParam, requestOrigin, signedTokenParam, songIdParam, submissionIdParam, userIdParam } from "./params.ts";
 import { chartCanPreview, chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, serializePublicChart, submissionDownload } from "./remaining.ts";
 
-const submissionIdParam = t.Object({ submission_id: t.Numeric() });
-const songIdParam = t.Object({ song_id: t.Numeric() });
-const importIdParam = t.Object({ import_id: t.Numeric() });
-const userIdParam = t.Object({ user_id: t.Numeric() });
-const signedTokenParam = t.Object({ signed_token: t.String() });
-const chartIdParam = t.Object({ chart_id: t.Numeric() });
-const intentParam = t.Object({ intent_id: t.String() });
 // t.UnionEnum would fill in its first value when the field is missing.
 const phaseName = t.Union([t.Literal("registration"), t.Literal("submission_1"), t.Literal("submission_2"), t.Literal("submission_buffer"), t.Literal("guess")]);
-const jobParam = t.Object({ job_id: t.String() });
 
 function gone(): never {
   throw new ApiError(410, "旧式换曲申请已取消，请使用 Stage2 即时换曲");
-}
-
-function requestOrigin(request: Request): string {
-  const url = new URL(request.url);
-  return `${url.protocol}//${url.host}`;
 }
 
 function chartCoverFile(chart: Row): string {
@@ -79,7 +68,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .get("/api/v1/assets/rule/download", () => {
     const file = latestFile("rules", new Set([".pdf"]));
     if (!file) throw new ApiError(404, "暂无规则文件");
-    return fileResponse(file, { "cache-control": "no-cache", "content-encoding": "identity", "content-disposition": fileDownloadDisposition(basename(file)) }, "application/pdf");
+    return fileResponse(file, { "cache-control": "no-cache", "content-encoding": "identity", "content-disposition": contentDisposition(basename(file)) }, "application/pdf");
   })
   .get("/api/v1/assets/rule/view", () => {
     const file = latestFile("rules", new Set([".pdf"]));
@@ -99,19 +88,19 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       : suffix.endsWith(".xls")
         ? "application/vnd.ms-excel"
         : "text/csv; charset=utf-8";
-    return fileResponse(file, { "cache-control": "public, max-age=300", "content-encoding": "identity", "content-disposition": fileDownloadDisposition(basename(file)) }, mediaType);
+    return fileResponse(file, { "cache-control": "public, max-age=300", "content-encoding": "identity", "content-disposition": contentDisposition(basename(file)) }, mediaType);
   })
   .get("/api/v1/assets/backgrounds/:file_name", ({ params }) => {
     const file = resolve(getSettings().assetsDir, "backgrounds", basename(params.file_name));
     if (!existsSync(file)) throw new ApiError(404, "背景不存在");
     return fileResponse(file, { "cache-control": "public, max-age=31536000, immutable", "content-encoding": "identity" });
-  }, { params: t.Object({ file_name: t.String() }) })
+  }, { params: fileParam })
   .get("/api/v1/assets/guess-covers/:file_name", ({ params }) => {
     const safe = basename(params.file_name);
     const file = resolve(getSettings().assetsDir, "guess-covers", safe);
     if (safe !== params.file_name || !existsSync(file)) throw new ApiError(404, "猜谱封面不存在");
     return fileResponse(file, { "cache-control": "public, max-age=31536000, immutable", "content-encoding": "identity" });
-  }, { params: t.Object({ file_name: t.String() }) })
+  }, { params: fileParam })
   .post(
     "/api/v1/song-pool/me",
     ({ request, body }) => {
@@ -212,20 +201,12 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .post("/api/v1/admin/draw", ({ request }) => {
     const db = getDb();
     requireRoles(requireUser(db, request), ["admin"]);
-    return runDraw(db, true).map((row) => {
-      const user = loadUserWithRoles(db, Number(row.assigned_to_id))!;
-      const song = db.query("SELECT * FROM songs WHERE id = ?").get(row.song_id as number) as Record<string, unknown>;
-      return { id: row.id, assigned_to: userPayload(user), song: serializeSong(db, song, true), status: row.status, draw_kind: row.draw_kind, replaces_assignment_id: row.replaces_assignment_id, created_at: formatNaiveJson(String(row.created_at)) };
-    });
+    return runDraw(db, true).map((row) => serializeDrawAssignment(db, row, true));
   })
   .get("/api/v1/admin/draw/results", ({ request }) => {
     const db = getDb();
     requireRoles(requireUser(db, request), ["admin", "pool_editor"]);
-    return getDrawResults(db).map((row) => {
-      const user = loadUserWithRoles(db, Number(row.assigned_to_id))!;
-      const song = db.query("SELECT * FROM songs WHERE id = ?").get(row.song_id as number) as Record<string, unknown>;
-      return { id: row.id, assigned_to: userPayload(user), song: serializeSong(db, song, true), status: row.status, draw_kind: row.draw_kind, replaces_assignment_id: row.replaces_assignment_id, created_at: formatNaiveJson(String(row.created_at)) };
-    });
+    return getDrawResults(db).map((row) => serializeDrawAssignment(db, row, true));
   })
   .get("/api/v1/admin/draw/stats", ({ request }) => {
     const db = getDb();
@@ -830,7 +811,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const rotated = rotateIntegration(db, integration);
       return { integration_id: integration.id, integration_token: rotated.token, webhook_secret: rotated.secret };
     },
-    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: integrationIdParam },
   )
   .post(
     "/api/v1/admin/webhook-integrations/:integration_id/test",
@@ -841,7 +822,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       set.status = 202;
       return { event_id: createTestDelivery(db, integration).id, status: "queued" };
     },
-    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: integrationIdParam },
   )
   .post(
     "/api/v1/admin/webhook-integrations/:integration_id/retry-failed",
@@ -852,7 +833,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const retried = retryFailedDeliveries(db, integration);
       return { message: `Queued ${retried} failed deliveries`, retried };
     },
-    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: integrationIdParam },
   )
   .delete(
     "/api/v1/admin/webhook-integrations/:integration_id",
@@ -862,7 +843,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       revokeIntegration(db, activeIntegration(db, params.integration_id));
       set.status = 204;
     },
-    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: integrationIdParam },
   )
   .put(
     "/api/v1/integrations/webhook-subscription",
@@ -900,7 +881,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     "/api/v1/integrations/webhook-assets/:asset_id",
     ({ params, query }) => webhookAssetResponse(getDb(), params.asset_id, query.endpoint, query.expires, query.signature),
     {
-      params: t.Object({ asset_id: t.String() }),
+      params: assetIdParam,
       query: t.Object({ endpoint: t.String({ minLength: 32, maxLength: 32 }), expires: t.Numeric({ exclusiveMinimum: 0 }), signature: t.String({ minLength: 64, maxLength: 64 }) }),
     },
   )
@@ -992,10 +973,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
           "UPDATE submissions SET public_storage_path=NULL, public_file_size=NULL, public_package_status='purged', public_package_message='届已归档，公开包已删除' WHERE event_id = ? AND public_storage_path IS NOT NULL",
         ).run(archivedId);
         db.query("UPDATE events SET is_current = 0, updated_at = ? WHERE id = ?").run(now, archivedId);
-        const currentId = Number(getRow(db, "INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES (?, ?, 1, ?, ?) RETURNING id", name, slug, now, now)!.id);
-        db.query(
-          `INSERT INTO event_settings (event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant, true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit, announcement_text, guess_chart_metadata_version, phase_mode, created_at, updated_at) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', ?, ?)`,
-        ).run(currentId, now, now);
+        const currentId = createEventWithDefaults(db, { name, slug, now });
         recordSources(db, "contest.updated", ["Event", "EventSetting"]);
         return { archivedId, currentId, purged: packages.length };
       });

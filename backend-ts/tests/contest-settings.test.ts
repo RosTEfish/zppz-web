@@ -68,7 +68,7 @@ test("an invalid phase schedule is rejected and changes nothing", async () => {
   }
   const unknown = await savePhases([{ ...registration, phase: "swap_round_1" }]);
   expect(unknown.status).toBe(422);
-  expect(((await unknown.json()) as { detail: Array<Record<string, unknown>> }).detail[0]).toMatchObject({ type: "literal_error", loc: ["body", "phases", 0, "phase"] });
+  expect(((await unknown.json()) as { detail: Array<{ msg: string }> }).detail[0]?.msg).toContain("Input should be");
   expect((await savePhases([{ starts_at: registration.starts_at, ends_at: registration.ends_at } as Window])).status).toBe(422);
   expect((await savePhases(SCHEDULE, { phase_mode: "sometimes" })).status).toBe(422);
   expect((await savePhases(SCHEDULE, { phase_mode: "manual", manual_phase: "finals" })).status).toBe(422);

@@ -7,15 +7,19 @@ interface ConfigContextType {
   phases: EventPhasesRead | null;
   guessGameAvailable: boolean;
   backgrounds: BackgroundAssetRead[];
+  error: string;
   refreshConfig: () => Promise<void>;
   refreshGuessAvailability: () => Promise<void>;
+  applyEvent: (event: EventRead) => Promise<void>;
+  applyPhases: (phases: EventPhasesRead) => Promise<void>;
+  retry: () => Promise<unknown>;
   loading: boolean;
 }
 
 const ConfigContext = createContext<ConfigContextType | null>(null);
 
 export function ConfigProvider({ children }: { children: ReactNode }) {
-  const { data: bootstrap, isLoading: bootstrapLoading, mutate: mutateBootstrap } = useBootstrap();
+  const { data: bootstrap, isLoading: bootstrapLoading, error, mutate: mutateBootstrap, retry } = useBootstrap();
   const event = bootstrap?.event ?? null;
   const phases = bootstrap?.phases ?? null;
   const guessGameAvailable = bootstrap?.guess_availability?.available ?? false;
@@ -32,9 +36,29 @@ export function ConfigProvider({ children }: { children: ReactNode }) {
     await mutateBootstrap(next, { revalidate: false });
   }, [mutateBootstrap]);
 
+  const applyEvent = useCallback(async (next: EventRead) => {
+    await mutateBootstrap((current) => (current ? { ...current, event: next } : current), { revalidate: false });
+  }, [mutateBootstrap]);
+
+  const applyPhases = useCallback(async (next: EventPhasesRead) => {
+    await mutateBootstrap((current) => (current ? { ...current, phases: next } : current), { revalidate: false });
+  }, [mutateBootstrap]);
+
   const value = useMemo(
-    () => ({ event, phases, guessGameAvailable, backgrounds, refreshConfig, refreshGuessAvailability, loading }),
-    [backgrounds, event, phases, guessGameAvailable, loading, refreshConfig, refreshGuessAvailability],
+    () => ({
+      event,
+      phases,
+      guessGameAvailable,
+      backgrounds,
+      error,
+      refreshConfig,
+      refreshGuessAvailability,
+      applyEvent,
+      applyPhases,
+      retry,
+      loading,
+    }),
+    [applyEvent, applyPhases, backgrounds, error, event, guessGameAvailable, loading, phases, refreshConfig, refreshGuessAvailability, retry],
   );
   return <ConfigContext.Provider value={value}>{children}</ConfigContext.Provider>;
 }

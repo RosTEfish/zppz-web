@@ -2,14 +2,12 @@ import type { Database } from "bun:sqlite";
 import { ApiError } from "../../core/errors.ts";
 import { formatNaiveJson } from "../../core/time.ts";
 import { currentEventId } from "../../http/helpers.ts";
+import { chartGroupIdentity } from "./service.ts";
 
 type ChartRow = Record<string, unknown>;
 type UserSummary = { id: number; user_code: string; display_name: string; identity: string } | null;
 
-function groupKey(chart: ChartRow): string {
-  if (chart.source_submission_id != null) return `submission:${chart.source_submission_type}:${chart.source_submission_id}`;
-  return `chart:${chart.id}`;
-}
+const groupKey = chartGroupIdentity;
 
 function accuracy(correct: number, counted: number): number | null {
   return counted ? Math.round((correct / counted) * 10000) / 100 : null;

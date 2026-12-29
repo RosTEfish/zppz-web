@@ -165,6 +165,7 @@ export function serializeArchiveChart(db: ReturnType<typeof getDb>, chart: Recor
   payload.funny_votes = 0;
   payload.my_votes = [];
   payload.can_download = canDownload;
+  // Archived charts only require a linked source; public guess charts also need a ready/known source type.
   payload.can_preview = getSettings().previewEnabled && sourceId != null;
   return payload;
 }

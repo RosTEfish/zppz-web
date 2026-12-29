@@ -1,6 +1,3 @@
-import createClient from "openapi-fetch";
-import type { paths } from "./generated";
-
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: unknown;
@@ -13,30 +10,8 @@ export class ApiError extends Error {
   }
 }
 
-const baseUrl = typeof window === "undefined" ? "http://localhost" : window.location.origin;
-
-const client = createClient<paths>({
-  baseUrl,
-  credentials: "include",
-  bodySerializer: JSON.stringify,
-  async fetch(input) {
-    const apiRequest = input instanceof Request ? input : new Request(input);
-    const url = new URL(apiRequest.url);
-    const body = apiRequest.method === "GET" || apiRequest.method === "HEAD"
-      ? undefined
-      : await apiRequest.clone().text();
-    return globalThis.fetch(`${url.pathname}${url.search}`, {
-      method: apiRequest.method,
-      headers: apiRequest.headers,
-      body,
-      cache: apiRequest.cache,
-      credentials: apiRequest.credentials,
-      redirect: apiRequest.redirect,
-    });
-  },
-});
-
-function errorMessage(detail: unknown): string {
+/** Read the backend error message: `{ detail: string }` or `{ detail: [{ msg }] }`. */
+export function errorMessage(detail: unknown): string {
   if (Array.isArray(detail)) {
     return detail
       .map((item) => typeof item === "object" && item && "msg" in item ? String(item.msg) : String(item))
@@ -46,33 +21,36 @@ function errorMessage(detail: unknown): string {
   return detail ? String(detail) : "请求失败";
 }
 
-export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  if ((typeof FormData !== "undefined" && options.body instanceof FormData) || options.signal) {
-    const headers = new Headers(options.headers);
-    if (typeof options.body === "string" && !headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/json");
+async function readResponseBody(response: Response): Promise<unknown> {
+  if (response.status === 204) return undefined;
+  const text = await response.text();
+  if (!text) return undefined;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType || contentType.includes("json")) {
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
     }
-    const response = await globalThis.fetch(path, { credentials: "include", ...options, headers });
-    const data = response.status === 204 ? undefined : await response.json();
-    if (!response.ok) throw new ApiError(errorMessage(data), response.status, data);
-    return data as T;
   }
-  const method = (options.method || "GET").toUpperCase();
-  const rawBody = options.body;
-  const body = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody;
-  const send = client.request as unknown as (
-    method: string,
-    url: string,
-    init: Record<string, unknown>,
-  ) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
-  const { data, error, response } = await send(method, path, {
-    body,
-    headers: options.headers,
-    signal: options.signal,
-    cache: options.cache,
+  return text;
+}
+
+/** One thin fetch wrapper for JSON, FormData and abortable requests. */
+export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  const body = options.body;
+  if (typeof body === "string" && body.length > 0 && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  const response = await globalThis.fetch(path, {
+    ...options,
+    headers,
+    credentials: options.credentials ?? "include",
   });
-  if (!response.ok || error !== undefined) {
-    throw new ApiError(errorMessage(error), response.status, error);
+  const data = await readResponseBody(response);
+  if (!response.ok) {
+    throw new ApiError(errorMessage(data), response.status, data);
   }
   return data as T;
 }

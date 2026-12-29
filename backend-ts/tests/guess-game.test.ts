@@ -249,6 +249,52 @@ test("covers of hidden charts and other events are not served", async () => {
   expect(await statuses(normal)).toEqual([200, 200]);
   expect(await statuses(foreign)).toEqual([404, 404]);
   expect(await statuses(bare)).toEqual([404, 404]);
+
+  const cover = await call(app, "GET", `${BASE}/charts/${j}/cover`);
+  expect(cover.headers.get("content-type")).toBe("image/png");
+  const thumb = await call(app, "GET", `${BASE}/charts/${j}/cover-thumb`);
+  expect(thumb.headers.get("content-type")).toBe("image/webp");
+  const asset = await call(app, "GET", "/api/v1/assets/guess-covers/cover.png");
+  expect(asset.headers.get("content-type")).toBe("image/png");
+});
+
+test("admin chart updates save every editable field", async () => {
+  const { app, db } = await setup();
+  const chart = addChart(db, "normal");
+  const cookie = await loginAdmin(app);
+  const payload = {
+    title: "Edited Title",
+    author: "Edited Author",
+    designer: "Edited Designer",
+    level: "14.5",
+    lane: "j",
+    guess_group_key: "edited-group",
+    is_self_selected: true,
+    love_vote_bucket_override: "at_least_14" as const,
+  };
+  const response = await call(app, "PUT", `/api/v1/admin/guess-game/charts/${chart}`, { cookie, json: payload });
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as Record<string, unknown>;
+  expect(body).toMatchObject({ ...payload, love_vote_bucket: "at_least_14", love_vote_bucket_auto: "at_least_14" });
+  expect(getRow(db, "SELECT title, author, designer, level, lane, guess_group_key, is_self_selected, love_vote_bucket_override FROM guess_charts WHERE id = ?", chart)).toEqual({
+    title: "Edited Title",
+    author: "Edited Author",
+    designer: "Edited Designer",
+    level: "14.5",
+    lane: "j",
+    guess_group_key: "edited-group",
+    is_self_selected: 1,
+    love_vote_bucket_override: "at_least_14",
+  });
+
+  const partial = await call(app, "PUT", `/api/v1/admin/guess-game/charts/${chart}`, { cookie, json: { title: "Only Title" } });
+  expect(partial.status).toBe(200);
+  expect(await partial.json()).toMatchObject({ title: "Only Title", lane: "j", is_self_selected: true, love_vote_bucket_override: "at_least_14" });
+
+  const cleared = await call(app, "PUT", `/api/v1/admin/guess-game/charts/${chart}`, { cookie, json: { love_vote_bucket_override: null } });
+  expect(cleared.status).toBe(200);
+  expect(await cleared.json()).toMatchObject({ love_vote_bucket_override: null, love_vote_bucket: "at_least_14" });
+  expect(getRow(db, "SELECT love_vote_bucket_override FROM guess_charts WHERE id = ?", chart)).toEqual({ love_vote_bucket_override: null });
 });
 
 test("the author candidate list refuses duplicates and ineligible accounts", async () => {

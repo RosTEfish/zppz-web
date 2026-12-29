@@ -8,7 +8,6 @@ import { BanCheckPanel, canSubmitWithBanCheck, useBanCheck } from "./BanCheckPan
 import { songSchema, type SongFormValues } from "../forms/schemas";
 
 
-const EMPTY_SONG: SongPayload = { song_name: "", artist: "", remark: "" };
 const EMPTY_SONG_FORM: SongFormValues = { song_name: "", artist: "", remark: "" };
 
 
@@ -114,6 +113,3 @@ export function SongDialog({ song, onClose, onSave }: { song: SongRead | null; o
   });
   return <Dialog open={Boolean(song)} onClose={isSubmitting ? undefined : onClose} fullWidth maxWidth="sm"><DialogTitle>编辑曲目</DialogTitle><DialogContent><Stack spacing={2} sx={{ pt: 1 }}><TextField label="曲名" {...register("song_name")} error={Boolean(errors.song_name)} helperText={errors.song_name?.message} /><TextField label="曲师" {...register("artist")} error={Boolean(errors.artist)} helperText={errors.artist?.message} /><BanCheckPanel state={banCheck} compact /><Controller name="song_type" control={control} render={({ field, fieldState }) => <FormControl error={Boolean(fieldState.error)}><InputLabel>分类</InputLabel><Select {...field} value={field.value ?? ""} label="分类"><MenuItem value="A">A</MenuItem><MenuItem value="B">B</MenuItem><MenuItem value="C">C</MenuItem></Select>{fieldState.error ? <FormHelperText>{fieldState.error.message}</FormHelperText> : null}</FormControl>} /><TextField label="备注" multiline minRows={2} {...register("remark")} error={Boolean(errors.remark)} helperText={errors.remark?.message} />{error ? <Alert severity="error">{error}</Alert> : null}</Stack></DialogContent><DialogActions><Button disabled={isSubmitting} onClick={onClose}>取消</Button><Button variant="contained" disabled={isSubmitting || !canSubmitWithBanCheck(banCheck)} startIcon={<Save size={16} />} onClick={() => void save()}>保存</Button></DialogActions></Dialog>;
 }
-
-
-export { EMPTY_SONG };

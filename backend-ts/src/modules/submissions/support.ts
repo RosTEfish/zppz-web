@@ -13,7 +13,7 @@ import { recordJobEvent, recordSources } from "../realtime/outbox.ts";
 import { drainStorageDeletions, enqueueStorageDeletion, extractedObjectKeys, isExtractedStorage, loadManifest } from "../storage/chartStorage.ts";
 import { materializedObject } from "../storage/objectStorage.ts";
 
-export const TRACK_VALUES = ["normal", "j", "exhibition"];
+export { normalizeTrack, parseTracks, TRACK_VALUES } from "./tracks.ts";
 
 export function requireParticipant(user: { identity: string }): void {
   if (user.identity !== "participant") throw new ApiError(403, "仅参赛者可以上传投稿");
@@ -25,12 +25,6 @@ export function requireSubmissionPhase(db: Database): void {
 
 export function canManageSubmissions(user: UserRow): boolean {
   return hasAdminAccess(user) || hasRole(user, "pool_editor");
-}
-
-export function normalizeTrack(track: unknown, fallback = "normal"): string {
-  const value = String(track || fallback).trim().toLowerCase();
-  if (!TRACK_VALUES.includes(value)) throw new ApiError(422, "投稿类型必须为 normal、j 或 exhibition");
-  return value;
 }
 
 export function eligibleSong(db: Database, eventId: number, userId: number, songId: number): { song: Row; sourceKind: string } {

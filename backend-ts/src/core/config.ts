@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 
 const ARCHIVE_UPLOAD_EXTENSIONS = new Set(["zip", "7z", "rar"]);
@@ -11,18 +11,7 @@ function loadParentDotEnv(): void {
   if (existsSync(resolve(process.cwd(), ".env"))) return;
   const path = resolve(process.cwd(), "../.env");
   if (!existsSync(path)) return;
-  const text = readFileSync(path, "utf8");
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#") || !line.includes("=")) continue;
-    const eq = line.indexOf("=");
-    const key = line.slice(0, eq).trim();
-    let value = line.slice(eq + 1).trim();
-    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-      value = value.slice(1, -1);
-    }
-    if (process.env[key] === undefined) process.env[key] = value;
-  }
+  process.loadEnvFile(path);
 }
 
 loadParentDotEnv();
@@ -34,13 +23,19 @@ function env(name: string, fallback = ""): string {
 function envInt(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw == null || raw.trim() === "") return fallback;
-  return Number.parseInt(raw, 10);
+  const text = raw.trim();
+  if (!/^-?\d+$/.test(text)) throw new Error(`${name} must be an integer, got ${JSON.stringify(raw)}`);
+  const value = Number(text);
+  if (!Number.isSafeInteger(value)) throw new Error(`${name} is outside the safe integer range: ${raw}`);
+  return value;
 }
 
 function envFloat(name: string, fallback: number): number {
   const raw = process.env[name];
   if (raw == null || raw.trim() === "") return fallback;
-  return Number.parseFloat(raw);
+  const value = Number(raw.trim());
+  if (!Number.isFinite(value)) throw new Error(`${name} must be a number, got ${JSON.stringify(raw)}`);
+  return value;
 }
 
 export function resolveSecureCookies(): boolean {
@@ -187,13 +182,16 @@ export function getSettings(): Settings {
     trustedProxies: env("TRUSTED_PROXIES") || "127.0.0.1,::1",
     r2Endpoint: `https://${env("R2_ACCOUNT_ID")}.r2.cloudflarestorage.com`,
   };
-  mkdirSync(settings.uploadsDir, { recursive: true });
-  mkdirSync(resolve(settings.assetsDir, "rules"), { recursive: true });
-  mkdirSync(resolve(settings.assetsDir, "banlists"), { recursive: true });
-  mkdirSync(resolve(settings.assetsDir, "backgrounds"), { recursive: true });
-  mkdirSync(resolve(settings.assetsDir, "guess-covers"), { recursive: true });
   cached = settings;
   return settings;
+}
+
+/** Create data directories when an entry point actually opens storage. */
+export function ensureDataDirs(settings: Settings = getSettings()): void {
+  mkdirSync(settings.uploadsDir, { recursive: true });
+  for (const folder of ["rules", "banlists", "backgrounds", "guess-covers"]) {
+    mkdirSync(resolve(settings.assetsDir, folder), { recursive: true });
+  }
 }
 
 export function resolvePreviewRendererUrl(rendererUrl: string, playerUrl: string): string {

@@ -18,7 +18,7 @@ const PHASE_ORDER = Object.keys(PHASE_LABELS) as EventPhaseName[];
 
 export default function AdminPhasesAndSwap() {
   const { enqueueSnackbar } = useSnackbar();
-  const { phases, refreshConfig } = useConfig();
+  const { phases, applyPhases } = useConfig();
   const [form, setForm] = useState<EventPhasesUpdate | null>(null);
   const [confirmPhase, setConfirmPhase] = useState<EventPhaseName | null>(null);
   const [error, setError] = useState("");
@@ -52,8 +52,8 @@ export default function AdminPhasesAndSwap() {
     setBusy(true);
     setError("");
     try {
-      await api.updateEventPhases({ ...nextForm, phases: nextForm.phases.filter((item) => item.starts_at && item.ends_at) });
-      await refreshConfig();
+      const saved = await api.updateEventPhases({ ...nextForm, phases: nextForm.phases.filter((item) => item.starts_at && item.ends_at) });
+      await applyPhases(saved);
       enqueueSnackbar("阶段设置已保存", { variant: "success" });
     } catch (err) {
       setError(err instanceof Error ? err.message : "阶段设置保存失败");

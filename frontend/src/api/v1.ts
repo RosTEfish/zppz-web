@@ -26,48 +26,10 @@ export type AdminStoredFileRead = components["schemas"]["AdminStoredFileRead"];
 export type EventRead = components["schemas"]["EventRead"];
 export type EventSettingsRead = components["schemas"]["EventSettingsRead"];
 
-export interface WebhookEndpointRead {
-  id: string;
-  callback_url: string;
-  events: Array<"chart.published" | "chart.updated">;
-  schema_version: number;
-  status: string;
-  activated_at?: string | null;
-  verified_at?: string | null;
-  consecutive_failures: number;
-  last_success_at?: string | null;
-  last_failure_at?: string | null;
-  last_error: string;
-}
-
-export interface WebhookIntegrationRead {
-  id: string;
-  name: string;
-  token_prefix: string;
-  is_active: boolean;
-  created_at: string;
-  revoked_at?: string | null;
-  endpoint?: WebhookEndpointRead | null;
-  pending_deliveries: number;
-  failed_deliveries: number;
-}
-
-export interface WebhookCredentialsRead {
-  integration_id: string;
-  integration_token: string;
-  webhook_secret: string;
-}
-
-export interface EventUpdatePayload {
-  name: string;
-  participant_song_limit: number;
-  audience_song_limit: number;
-  draw_songs_per_participant: number;
-  true_love_vote_limit_below_14: number;
-  true_love_vote_limit_at_least_14: number;
-  funny_vote_limit: number;
-  announcement_text: string;
-}
+export type WebhookEndpointRead = components["schemas"]["WebhookEndpointRead"];
+export type WebhookIntegrationRead = components["schemas"]["WebhookIntegrationRead"];
+export type WebhookCredentialsRead = components["schemas"]["WebhookCredentialsRead"];
+export type EventUpdatePayload = components["schemas"]["EventUpdate"];
 
 export type BootstrapRead = components["schemas"]["BootstrapRead"];
 export type PaginatedStoredFilesRead = components["schemas"]["PaginatedStoredFilesRead"];
@@ -233,12 +195,7 @@ export interface GuessChartRead {
   can_preview?: boolean;
 }
 
-export interface ArchiveEditionRead {
-  id: number;
-  name: string;
-  slug: string;
-  chart_count: number;
-}
+export type ArchiveEditionRead = components["schemas"]["ArchiveEditionRead"];
 
 export interface ArchiveChartRead extends GuessChartRead {
   event_id: number;
@@ -249,45 +206,11 @@ export interface ArchiveChartRead extends GuessChartRead {
   submitter_label: string;
 }
 
-export interface EventRotateResponse {
-  message: string;
-  archived_event: EventRead;
-  current_event: EventRead;
-  purged_public_packages: number;
-}
+export type EventRotateResponse = components["schemas"]["EventRotateResponse"];
 
-export type PreviewStatus = "ready" | "processing" | "unsupported" | "failed";
-
-export interface PreviewManifest {
-  status: PreviewStatus;
-  message: string;
-  source_version: string;
-  expires_at: string | null;
-  selected_level_slot: number | null;
-  levels: Array<{ slot: number; difficulty_index: number; level: string }>;
-  assets: null | {
-    maidata_url: string;
-    track_url: string;
-    background_url: string;
-    video_url: string | null;
-  };
-  player_url: string;
-  renderer_url: string;
-  player_origin: string;
-}
-
-export interface GuessCommentRead {
-  id: number;
-  content: string;
-  user: PublicUserRead;
-  created_at: string;
-}
-
-export interface AuthorGuessState {
-  can_guess: boolean;
-  candidates: Array<{ user_id: number; display_id: string }>;
-  my_guess_user_id?: number | null;
-}
+export type PreviewStatus = components["schemas"]["PreviewManifestRead"]["status"];
+export type PreviewManifest = components["schemas"]["PreviewManifestRead"];
+export type GuessCommentRead = components["schemas"]["GuessCommentRead"];
 
 export interface DesignerGuessOverview {
   can_guess: boolean;
@@ -295,19 +218,8 @@ export interface DesignerGuessOverview {
   states: Array<{ chart_id: number; guessed_user_id?: number | null }>;
 }
 
-export interface BatchDeleteResponse {
-  deleted: number;
-  message: string;
-}
-
-export interface AdminResetResponse {
-  message: string;
-  event_id: number;
-  event_name: string;
-  event_slug: string;
-  deleted: Record<string, number>;
-  file_cleanup_warnings: string[];
-}
+export type BatchDeleteResponse = components["schemas"]["BatchDeleteResponse"];
+export type AdminResetResponse = components["schemas"]["AdminResetResponse"];
 
 export interface AuthorCandidateAdmin {
   user: UserRead;
@@ -371,16 +283,8 @@ export interface VoteMutationResponse {
 
 export type LoveVoteBucket = "below_14" | "at_least_14";
 
-export interface LoveVoteQuotaTier {
-  used: number;
-  limit: number;
-  remaining: number;
-}
-
-export interface LoveVoteQuotaRead {
-  below_14: LoveVoteQuotaTier;
-  at_least_14: LoveVoteQuotaTier;
-}
+export type LoveVoteQuotaTier = components["schemas"]["LoveVoteQuotaBucketRead"];
+export type LoveVoteQuotaRead = components["schemas"]["LoveVoteQuotaRead"];
 
 export const api = {
   bootstrap: (options?: RequestInit) => apiRequest<BootstrapRead>("/bootstrap", options),
@@ -390,18 +294,15 @@ export const api = {
   logout: () => apiRequest<{ message: string }>("/auth/logout", { method: "POST" }),
   updateProfile: (display_name: string, identity: Identity) => apiRequest<{ user: UserRead }>("/auth/me", { method: "PUT", body: JSON.stringify({ display_name, identity }) }),
   changePassword: (old_password: string, new_password: string) => apiRequest<{ message: string }>("/auth/change-password", { method: "POST", body: JSON.stringify({ old_password, new_password }) }),
-  currentEvent: (options?: RequestInit) => apiRequest<EventRead>("/events/current", options),
   updateEvent: (payload: EventUpdatePayload) => apiRequest<EventRead>("/admin/events/current", { method: "PUT", body: JSON.stringify(payload) }),
   rotateEvent: (payload: { name: string; slug: string; confirmation: string }) =>
     apiRequest<EventRotateResponse>("/admin/events/rotate", { method: "POST", body: JSON.stringify(payload) }),
   resetAllData: (confirmation: string) => apiRequest<AdminResetResponse>("/admin/reset", { method: "POST", body: JSON.stringify({ confirmation }) }),
   archiveEditions: (signal?: AbortSignal) => apiRequest<ArchiveEditionRead[]>("/guess-archive/editions", { signal }),
   archiveCharts: (signal?: AbortSignal) => apiRequest<ArchiveChartRead[]>("/guess-archive/charts", { signal }),
-  archiveChart: (id: number) => apiRequest<ArchiveChartRead>(`/guess-archive/charts/${id}`),
   downloadArchiveChart: (id: number) => downloadPrepared(`/guess-archive/charts/${id}/download-metadata`),
   downloadArchiveCharts: (ids: number[]) => downloadRemoteFiles(`/guess-archive/charts/download-metadata?ids=${ids.join(",")}`),
   archivePreviewManifest: (id: number, signal?: AbortSignal) => apiRequest<PreviewManifest>(`/guess-archive/charts/${id}/preview-manifest`, { signal }),
-  eventPhases: (options?: RequestInit) => apiRequest<EventPhasesRead>("/event/phases", options),
   updateEventPhases: (payload: EventPhasesUpdate) => apiRequest<EventPhasesRead>("/admin/event/phases", { method: "PUT", body: JSON.stringify(payload) }),
   guessAvailability: (options?: RequestInit) => apiRequest<GuessAvailabilityRead>("/guess-game/availability", options),
 
@@ -434,7 +335,6 @@ export const api = {
   },
   previewBanlist: (id: number) => apiRequest<BanImportPreviewRead>(`/admin/banlist/${id}/preview`),
   publishBanlist: (id: number) => apiRequest<BanImportRead>(`/admin/banlist/${id}/publish`, { method: "POST" }),
-  addBanAlias: (entry_id: number, title: string, artist: string) => apiRequest<{ message: string; entry_id: number }>("/admin/banlist/aliases", { method: "POST", body: JSON.stringify({ entry_id, title, artist }) }),
 
   myDraw: (signal?: AbortSignal) => apiRequest<DrawAssignmentRead[]>("/draw/results", { signal }),
   runDraw: () => apiRequest<DrawAssignmentRead[]>("/admin/draw", { method: "POST" }),
@@ -487,9 +387,6 @@ export const api = {
   unvote: (chart_id: number, vote_type: "love" | "funny") => apiRequest<VoteMutationResponse>("/guess-game/vote", { method: "DELETE", body: JSON.stringify({ chart_id, vote_type }) }),
   comments: (chartId: number) => apiRequest<GuessCommentRead[]>(`/guess-game/charts/${chartId}/comments`),
   createComment: (chartId: number, content: string) => apiRequest<GuessCommentRead>(`/guess-game/charts/${chartId}/comments`, { method: "POST", body: JSON.stringify({ content }) }),
-  authorGuess: (chartId: number) => apiRequest<AuthorGuessState>(`/guess-game/charts/${chartId}/author-guess`),
-  saveAuthorGuess: (chartId: number, guessed_user_id: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/author-guess`, { method: "PUT", body: JSON.stringify({ guessed_user_id }) }),
-  clearAuthorGuess: (chartId: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/author-guess`, { method: "DELETE" }),
   designerGuesses: (signal?: AbortSignal) => apiRequest<DesignerGuessOverview>("/guess-game/designer-guesses", { signal }),
   saveDesignerGuess: (chartId: number, guessed_user_id: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/designer-guess`, { method: "PUT", body: JSON.stringify({ guessed_user_id }) }),
   clearDesignerGuess: (chartId: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/designer-guess`, { method: "DELETE" }),
@@ -500,7 +397,7 @@ export const api = {
     form.set("file", file);
     return apiRequest<{ archive_id: number; charts: GuessChartRead[] }>("/admin/guess-game/charts/import", { method: "POST", body: form });
   },
-  updateChart: (id: number, payload: { title: string; author: string; designer: string; level: string; lane: string; guess_group_key: string; is_self_selected: boolean; love_vote_bucket_override: LoveVoteBucket | null }) => apiRequest<GuessChartRead>(`/admin/guess-game/charts/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  updateChart: (id: number, payload: components["schemas"]["GuessChartCreate"]) => apiRequest<GuessChartRead>(`/admin/guess-game/charts/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
   deleteChart: (id: number) => apiRequest<{ message: string }>(`/admin/guess-game/charts/${id}`, { method: "DELETE" }),
   batchDeleteAdminCharts: (ids: number[]) => apiRequest<BatchDeleteResponse>("/admin/guess-game/charts/batch-delete", { method: "POST", body: JSON.stringify({ ids }) }),
   parseSubmissions: () => apiRequest<GuessImportSummary>("/admin/guess-game/parse-submissions", { method: "POST" }),

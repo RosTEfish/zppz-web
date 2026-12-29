@@ -1,9 +1,9 @@
 import type { Server } from "bun";
 import { Elysia, t, ValidationError } from "elysia";
 import { requireCurrentSessionBeforeValidation, requireRolesBeforeValidation } from "./authGuard.ts";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
-import { getSettings, repoRoot, validatePreview, validateWebhooks } from "../core/config.ts";
+import { getSettings, validatePreview, validateWebhooks } from "../core/config.ts";
 import { ApiError, errorBody, validationError } from "../core/errors.ts";
 import { clientIpBudgetApplies, resolveClientIp } from "../core/clientIp.ts";
 import { hashPassword, verifyAndUpdatePassword, verifyPassword } from "../core/password.ts";
@@ -19,16 +19,8 @@ import {
   setUserRoles,
 } from "../core/session.ts";
 import { setSessionCookie } from "./cookies.ts";
-import { jsonDecodeError } from "./jsonOffset.ts";
-import { formatNaiveJson, utcNowSqlite } from "../core/time.ts";
-import {
-  hasRole,
-  isOwner,
-  publicUserPayload,
-  USER_IDENTITIES,
-  userPayload,
-  type UserRow,
-} from "../core/roles.ts";
+import { utcNowSqlite } from "../core/time.ts";
+import { USER_IDENTITIES, userPayload } from "../core/roles.ts";
 import { checkSchemaCurrent } from "../db/migrate.ts";
 import { getDb, transaction } from "../db/client.ts";
 import {
@@ -43,25 +35,34 @@ import {
 } from "../modules/auth/rateLimit.ts";
 import { recordResponse } from "../modules/observability/contestSignals.ts";
 import { reportRequestError } from "../modules/observability/errorTracking.ts";
-import { assertSongPoolComplete, getDrawResults } from "../modules/draw/service.ts";
+import { assertSongPoolComplete, getDrawResults, serializeDrawAssignment } from "../modules/draw/service.ts";
 import { can, getPhaseStatus, registrationWindowClosed } from "../modules/events/phasePolicy.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { remainingRoutes } from "./remainingRoutes.ts";
 import { moreRoutes } from "./moreRoutes.ts";
 import { fastapiValidationDetail } from "./validation.ts";
 import { openApiCatalogText } from "../openapi/document.ts";
-import { currentEventId, eventRead, phaseSchedule, serializeSong } from "./helpers.ts";
+import {
+  ANONYMOUS_BOOTSTRAP_CACHE_CONTROL,
+  FRONTEND_HTML_CACHE_CONTROL,
+  PUBLIC_API_CACHE_CONTROL,
+  TEXT_RESOURCE_CACHE_CONTROL,
+  currentEventId,
+  eventRead,
+  fileResponse,
+  frontendDist,
+  guessAvailability,
+  latestFile,
+  phaseSchedule,
+  requireRoles,
+  serializeSong,
+} from "./helpers.ts";
 import { gzipSync } from "node:zlib";
-import { fileStatHeaders, rangedFileResponse } from "../modules/storage/downloads.ts";
+import { rangedFileResponse } from "../modules/storage/downloads.ts";
 
-const FRONTEND_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=300";
-const TEXT_RESOURCE_CACHE_CONTROL = "public, max-age=300";
-const PUBLIC_API_CACHE_CONTROL = "public, max-age=30, s-maxage=30, stale-while-revalidate=60";
-const ANONYMOUS_BOOTSTRAP_CACHE_CONTROL = "public, max-age=0, s-maxage=30, stale-while-revalidate=60";
 const ROBOTS_TXT_FALLBACK = "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /admin/\n";
 const LLMS_TXT_FALLBACK =
   "# www.przppz.club\n\nZPPZ Arena is an event platform for music chart submissions, draws, and interaction.\n";
-const rawJsonBodies = new WeakMap<Request, string>();
 
 function clientContext(request: Request, server: Server<unknown> | null): { ip: string; enforceIp: boolean } {
   const settings = getSettings();
@@ -75,12 +76,6 @@ function rejectLimited(retryAfter: number | null): void {
   throw new ApiError(429, "尝试次数过多，请稍后再试", { "Retry-After": String(retryAfter) });
 }
 
-function requireRoles(user: UserRow, roles: string[]): void {
-  if (isOwner(user) && roles.some((role) => role === "admin" || role === "pool_editor")) return;
-  if (roles.some((role) => hasRole(user, role))) return;
-  throw new ApiError(403, "没有权限执行此操作");
-}
-
 function listBackgrounds() {
   const dir = resolve(getSettings().assetsDir, "backgrounds");
   if (!existsSync(dir)) return [];
@@ -90,69 +85,8 @@ function listBackgrounds() {
     .map((file_name) => ({ file_name, url: `/api/v1/assets/backgrounds/${file_name}` }));
 }
 
-function latestFile(folder: string, suffixes: Set<string>): string | null {
-  const dir = resolve(getSettings().assetsDir, folder);
-  if (!existsSync(dir)) return null;
-  const files = [...new Bun.Glob("*").scanSync({ cwd: dir })]
-    .map((name) => resolve(dir, name))
-    .filter((path) => statSync(path).isFile() && suffixes.has(extname(path).toLowerCase()))
-    .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs);
-  return files[0] ?? null;
-}
-
-function frontendDist(): string {
-  return resolve(repoRoot(), "frontend/dist");
-}
-
-function contentTypeFor(path: string): string {
-  switch (extname(path).toLowerCase()) {
-    case ".js":
-    case ".mjs":
-      return "text/javascript; charset=utf-8";
-    case ".css":
-      return "text/css; charset=utf-8";
-    case ".html":
-    case ".htm":
-      return "text/html; charset=utf-8";
-    case ".json":
-      return "application/json";
-    case ".svg":
-      return "image/svg+xml";
-    case ".png":
-      return "image/png";
-    case ".jpg":
-    case ".jpeg":
-      return "image/jpeg";
-    case ".webp":
-      return "image/webp";
-    case ".gif":
-      return "image/gif";
-    case ".ico":
-      return "image/vnd.microsoft.icon";
-    case ".woff":
-      return "font/woff";
-    case ".woff2":
-      return "font/woff2";
-    case ".txt":
-      return "text/plain; charset=utf-8";
-    case ".webmanifest":
-      return "application/manifest+json";
-    case ".wasm":
-      return "application/wasm";
-    case ".pdf":
-      return "application/pdf";
-    default:
-      return "application/octet-stream";
-  }
-}
-
-function fileResponse(path: string, headers: Record<string, string>, mediaType?: string): Response {
-  const bytes = readFileSync(path);
-  return new Response(bytes, { headers: { ...fileStatHeaders(path), "content-type": mediaType ?? contentTypeFor(path), ...headers } });
-}
-
 const CORS_METHODS = "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT, QUERY";
-let registeredRoutes: Array<{ method: string; path: string }> = [];
+type RegisteredRoute = { method: string; path: string };
 
 function routeMatches(routePath: string, path: string): boolean {
   const requestParts = path.split("/");
@@ -167,17 +101,30 @@ function routeMatches(routePath: string, path: string): boolean {
   });
 }
 
-function pathHasKnownRoute(path: string): boolean {
-  return registeredRoutes.some((route) => route.path === "/*" || routeMatches(route.path, path));
+function pathHasKnownRoute(path: string, routes: RegisteredRoute[]): boolean {
+  return routes.some((route) => route.path === "/*" || routeMatches(route.path, path));
 }
 
-function allowedMethods(path: string): string {
+function routeSpecificity(routePath: string): number {
+  if (routePath.includes(":") || routePath.includes("*")) return routePath.split("/").some((part) => part.startsWith(":")) ? 2 : 1;
+  return 3;
+}
+
+function allowedMethods(path: string, routes: RegisteredRoute[]): string {
   if (path === "/assets" || path.startsWith("/assets/")) return "GET, HEAD";
-  for (const route of registeredRoutes) {
+  let best = -1;
+  const methods = new Set<string>();
+  for (const route of routes) {
     if (route.method === "OPTIONS" || route.method === "HEAD") continue;
-    if (route.path === "/*" || routeMatches(route.path, path)) return route.method;
+    if (route.path === "/*" || !routeMatches(route.path, path)) continue;
+    const specificity = routeSpecificity(route.path);
+    if (specificity > best) {
+      best = specificity;
+      methods.clear();
+    }
+    if (specificity === best) methods.add(route.method);
   }
-  return "GET";
+  return methods.size ? [...methods].join(", ") : "GET";
 }
 
 function appendVaryOrigin(headers: Headers): void {
@@ -190,17 +137,17 @@ function appendVaryOrigin(headers: Headers): void {
 }
 
 function applySimpleCors(headers: Headers, origin: string | null, origins: string[]): void {
-  if (origin) {
+  if (origin && origins.includes(origin)) {
     headers.set("access-control-allow-credentials", "true");
-    if (origins.includes(origin)) headers.set("access-control-allow-origin", origin);
+    headers.set("access-control-allow-origin", origin);
   }
   appendVaryOrigin(headers);
 }
 
-function methodNotAllowed(request: Request, origins: string[]): Response {
+function methodNotAllowed(request: Request, origins: string[], routes: RegisteredRoute[]): Response {
   const headers = new Headers({
     "content-type": "application/json",
-    allow: allowedMethods(new URL(request.url).pathname),
+    allow: allowedMethods(new URL(request.url).pathname, routes),
   });
   applySimpleCors(headers, request.headers.get("origin"), origins);
   return new Response(JSON.stringify(errorBody("Method Not Allowed")), { status: 405, headers });
@@ -210,23 +157,21 @@ function corsPreflight(request: Request, origins: string[]): Response | null {
   const origin = request.headers.get("origin");
   const requestedMethod = request.headers.get("access-control-request-method");
   if (request.method !== "OPTIONS" || !origin || !requestedMethod) return null;
-  const headers: Record<string, string> = {
-    "access-control-allow-methods": CORS_METHODS,
-    "access-control-max-age": "600",
-    "access-control-allow-credentials": "true",
-    "content-type": "text/plain; charset=utf-8",
-    vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers, Access-Control-Request-Private-Network",
-  };
-  const requestedHeaders = request.headers.get("access-control-request-headers");
-  if (requestedHeaders) headers["access-control-allow-headers"] = requestedHeaders;
-  if (origins.includes(origin)) headers["access-control-allow-origin"] = origin;
-  if (origins.includes(origin) && CORS_METHODS.split(", ").includes(requestedMethod)) {
-    return new Response("OK", { status: 200, headers });
+  const headers = new Headers({
+    vary: "Origin, Access-Control-Request-Method, Access-Control-Request-Headers",
+  });
+  const allowedOrigin = origins.includes(origin);
+  const allowedMethod = CORS_METHODS.split(", ").includes(requestedMethod);
+  if (!allowedOrigin || !allowedMethod) {
+    return new Response(null, { status: 403, headers });
   }
-  const failures = [];
-  if (!origins.includes(origin)) failures.push("origin");
-  if (!CORS_METHODS.split(", ").includes(requestedMethod)) failures.push("method");
-  return new Response(`Disallowed CORS ${failures.join(", ")}`, { status: 400, headers });
+  headers.set("access-control-allow-origin", origin);
+  headers.set("access-control-allow-credentials", "true");
+  headers.set("access-control-allow-methods", CORS_METHODS);
+  headers.set("access-control-max-age", "600");
+  const requestedHeaders = request.headers.get("access-control-request-headers");
+  if (requestedHeaders) headers.set("access-control-allow-headers", requestedHeaders);
+  return new Response(null, { status: 204, headers });
 }
 
 const requestStarts = new WeakMap<Request, number>();
@@ -240,6 +185,8 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     checkSchemaCurrent(getDb());
   }
 
+  let registeredRoutes: RegisteredRoute[] = [];
+
   const app = new Elysia()
     .onError(async ({ error, code, set, request, route }) => {
       const fail = (status: number, detail: unknown, extra?: Record<string, string>) => {
@@ -252,15 +199,14 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         return fail(error.status, error.detail, error.headers);
       }
       if (code === "VALIDATION" && error instanceof ValidationError) {
-        return fail(422, fastapiValidationDetail(error, request));
+        return fail(422, fastapiValidationDetail(error));
       }
       if (code === "PARSE") {
-        const raw = rawJsonBodies.get(request) ?? "";
-        const decoded = jsonDecodeError(raw);
-        return fail(422, [{ type: "json_invalid", loc: ["body", decoded.pos], msg: "JSON decode error", input: {}, ctx: { error: decoded.message } }]);
+        const message = error instanceof Error && error.message ? `JSON decode error: ${error.message}` : "JSON decode error";
+        return fail(422, [{ msg: message }]);
       }
       if (code === "NOT_FOUND") {
-        if (pathHasKnownRoute(new URL(request.url).pathname)) return methodNotAllowed(request, settings.corsOrigins);
+        if (pathHasKnownRoute(new URL(request.url).pathname, registeredRoutes)) return methodNotAllowed(request, settings.corsOrigins, registeredRoutes);
         return fail(404, "Not found");
       }
       const name = route || new URL(request.url).pathname;
@@ -328,7 +274,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       else if (current instanceof Response) body = await current.clone().text();
       else body = JSON.stringify(current);
       if (body == null || Buffer.byteLength(body) < 512) return finish(current);
-      const gz = gzipSync(body, { level: 5 });
+      const gz = gzipSync(body);
       for (const [key, value] of Object.entries(set.headers)) {
         if (value != null && key.toLowerCase() !== "set-cookie") headers.set(key, String(value));
       }
@@ -352,14 +298,6 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     })
     .onRequest(async ({ request, set }) => {
       requestStarts.set(request, performance.now());
-      const contentType = request.headers.get("content-type") ?? "";
-      if (contentType.includes("application/json")) {
-        try {
-          rawJsonBodies.set(request, await request.clone().text());
-        } catch {
-          rawJsonBodies.set(request, "");
-        }
-      }
       const host = (request.headers.get("host") ?? "").split(":")[0]?.toLowerCase();
       if (host === "przppz.club") {
         const url = new URL(request.url);
@@ -369,14 +307,11 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       }
       const preflight = corsPreflight(request, settings.corsOrigins);
       if (preflight) return preflight;
-      if (request.method === "OPTIONS") return methodNotAllowed(request, settings.corsOrigins);
-      if (request.method === "HEAD" && !new URL(request.url).pathname.startsWith("/assets/")) {
-        return methodNotAllowed(request, settings.corsOrigins);
-      }
+      if (request.method === "OPTIONS") return methodNotAllowed(request, settings.corsOrigins, registeredRoutes);
       const origin = request.headers.get("origin");
-      if (origin) {
+      if (origin && settings.corsOrigins.includes(origin)) {
         set.headers["access-control-allow-credentials"] = "true";
-        if (settings.corsOrigins.includes(origin)) set.headers["access-control-allow-origin"] = origin;
+        set.headers["access-control-allow-origin"] = origin;
       }
     })
     .get("/health", () => ({ status: "ok" }))
@@ -502,29 +437,17 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       set.headers.vary = "Cookie";
       set.headers["cache-control"] = user ? "private, no-store" : ANONYMOUS_BOOTSTRAP_CACHE_CONTROL;
       const eventId = currentEventId(db);
-      const status = getPhaseStatus(db);
-      const publicOnly = !can(status, "normal_submission_public");
-      const available = publicOnly
-        ? db.query("SELECT id FROM guess_charts WHERE event_id = ? AND source_submission_type IN ('admin','j','exhibition') LIMIT 1").get(eventId)
-        : db.query("SELECT id FROM guess_charts WHERE event_id = ? LIMIT 1").get(eventId);
       return {
         event: eventRead(db, eventId),
         user: user ? userPayload(user) : null,
         phases: phaseSchedule(db),
-        guess_availability: { available: Boolean(available) },
+        guess_availability: guessAvailability(db),
         backgrounds: listBackgrounds(),
       };
     })
     .get("/api/v1/guess-game/availability", ({ set }) => {
       set.headers["cache-control"] = PUBLIC_API_CACHE_CONTROL;
-      const db = getDb();
-      const eventId = currentEventId(db);
-      const status = getPhaseStatus(db);
-      const publicOnly = !can(status, "normal_submission_public");
-      const available = publicOnly
-        ? db.query("SELECT id FROM guess_charts WHERE event_id = ? AND source_submission_type IN ('admin','j','exhibition') LIMIT 1").get(eventId)
-        : db.query("SELECT id FROM guess_charts WHERE event_id = ? LIMIT 1").get(eventId);
-      return { available: Boolean(available) };
+      return guessAvailability(getDb());
     })
     .get("/api/v1/events/current", ({ set }) => {
       set.headers["cache-control"] = PUBLIC_API_CACHE_CONTROL;
@@ -609,18 +532,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     .get("/api/v1/draw/results", ({ request }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      return getDrawResults(db, user.id).map((row) => {
-        const song = db.query("SELECT * FROM songs WHERE id = ?").get(row.song_id as number) as Record<string, unknown>;
-        return {
-          id: row.id,
-          assigned_to: publicUserPayload(user),
-          song: serializeSong(db, song),
-          status: row.status,
-          draw_kind: row.draw_kind,
-          replaces_assignment_id: row.replaces_assignment_id,
-          created_at: formatNaiveJson(String(row.created_at)),
-        };
-      });
+      return getDrawResults(db, user.id).map((row) => serializeDrawAssignment(db, row, false));
     })
     .get("/", () => {
       const index = resolve(frontendDist(), "index.html");
@@ -655,7 +567,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
     .use(moreRoutes)
     .get("/*", ({ path, set }) => {
       if (path.startsWith("/api/")) {
-        set.status = 200;
+        set.status = 404;
         return errorBody("Not found");
       }
       const index = resolve(frontendDist(), "index.html");

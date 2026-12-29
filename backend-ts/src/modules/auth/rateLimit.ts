@@ -1,4 +1,5 @@
 import { casefold } from "../../core/casefold.ts";
+import { SlidingWindowLimiter } from "../../core/windowLimiter.ts";
 
 const AUTH_WINDOW_SECONDS = 15 * 60;
 const LOGIN_FAILURE_LIMIT = 8;
@@ -8,56 +9,22 @@ const PASSWORD_FAILURE_LIMIT = 8;
 const PASSWORD_IP_FAILURE_LIMIT = 40;
 const MAX_TRACKED_KEYS = 10_000;
 
-const hits = new Map<string, number[]>();
+const limiter = new SlidingWindowLimiter({ windowSeconds: AUTH_WINDOW_SECONDS, maxKeys: MAX_TRACKED_KEYS });
 
 function keyOf(parts: string[]): string {
   return parts.join("\u0000");
 }
 
 export function resetLoginAttempts(): void {
-  hits.clear();
+  limiter.reset();
 }
 
 function accountKey(userCode: string): string {
   return casefold(userCode.trim()).slice(0, 128);
 }
 
-function trim(list: number[], now: number): void {
-  while (list.length && now - list[0]! >= AUTH_WINDOW_SECONDS) list.shift();
-}
-
-function retryAfter(key: string, limit: number, now: number): number | null {
-  const list = hits.get(key);
-  if (!list) return null;
-  trim(list, now);
-  if (list.length < limit) {
-    if (!list.length) hits.delete(key);
-    return null;
-  }
-  return Math.max(1, Math.ceil(AUTH_WINDOW_SECONDS - (now - list[0]!)));
-}
-
-function record(key: string, now: number): void {
-  let list = hits.get(key);
-  if (!list) {
-    if (hits.size >= MAX_TRACKED_KEYS) {
-      let oldestKey: string | null = null;
-      let oldest = Infinity;
-      for (const [itemKey, itemHits] of hits) {
-        const last = itemHits.at(-1) ?? -1;
-        if (last < oldest) {
-          oldest = last;
-          oldestKey = itemKey;
-        }
-      }
-      if (oldestKey) hits.delete(oldestKey);
-    }
-    list = [];
-    hits.set(key, list);
-  }
-  trim(list, now);
-  list.push(now);
-}
+const retryAfter = (key: string, limit: number, now: number) => limiter.retryAfter(key, limit, now);
+const record = (key: string, now: number) => limiter.record(key, now);
 
 function longest(values: Array<number | null>): number | null {
   const present = values.filter((item): item is number => item != null);
@@ -76,7 +43,7 @@ export function recordLoginFailure(clientIp: string, userCode: string, enforceIp
 }
 
 export function clearLoginFailures(clientIp: string, userCode: string): void {
-  hits.delete(keyOf(["login", clientIp || "unknown", accountKey(userCode)]));
+  limiter.clear(keyOf(["login", clientIp || "unknown", accountKey(userCode)]));
 }
 
 export function registrationRetryAfter(clientIp: string, now = Date.now() / 1000): number | null {
@@ -109,5 +76,5 @@ export function recordPasswordChangeFailure(
 }
 
 export function clearPasswordChangeFailures(clientIp: string, userCode: string): void {
-  hits.delete(keyOf(["password", clientIp || "unknown", accountKey(userCode)]));
+  limiter.clear(keyOf(["password", clientIp || "unknown", accountKey(userCode)]));
 }

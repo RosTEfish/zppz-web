@@ -12,7 +12,7 @@ import { metricsText } from "../modules/observability/contestSignals.ts";
 import { recordSources } from "../modules/realtime/outbox.ts";
 import { enforceSongAllowed } from "../modules/banlist/service.ts";
 import { enqueueResourceRebuild, listVisibleJobs, serializeProcessingJob } from "../modules/submissions/processing.ts";
-import { backfillReadmeFlags, deleteSubmissions, eligibleSong, moveSubmissionTrack, normalizeTrack, requireParticipant, requireSubmissionPhase } from "../modules/submissions/support.ts";
+import { backfillReadmeFlags, deleteSubmissions, eligibleSong, moveSubmissionTrack, normalizeTrack, parseTracks, requireParticipant, requireSubmissionPhase } from "../modules/submissions/support.ts";
 import { cancelIntent, completeLegacyUpload, confirmIntent, createAdminIntent, intentStatus } from "../modules/submissions/uploads.ts";
 import { deleteAdminCharts, importAdminArchive, rebuildEventCharts } from "../modules/guessGame/sync.ts";
 import { decodeSongPoolCsv, parseSongPoolCsv, writeSongPoolCsv } from "../modules/songPool/csv.ts";
@@ -26,28 +26,7 @@ import { saveAuthorCandidates } from "../modules/guessGame/service.ts";
 import { buildGuessDetails, buildGuessStats } from "../modules/guessGame/stats.ts";
 import { userPayload } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
-
-const TRACK_VALUES = ["normal", "j", "exhibition"] as const;
-
-function parseTracks(tracks: string | null | undefined, track: string | null | undefined): string[] | null {
-  if (tracks != null) {
-    const selected: string[] = [];
-    for (const item of tracks.split(",")) {
-      const value = item.trim().toLowerCase();
-      if (!value) continue;
-      if (!TRACK_VALUES.includes(value as (typeof TRACK_VALUES)[number])) throw new ApiError(422, "投稿类型必须为 normal、j 或 exhibition");
-      if (!selected.includes(value)) selected.push(value);
-    }
-    if (!selected.length) throw new ApiError(422, "请至少选择一个赛道");
-    return selected;
-  }
-  if (track) {
-    const value = track.trim().toLowerCase();
-    if (!TRACK_VALUES.includes(value as (typeof TRACK_VALUES)[number])) throw new ApiError(422, "投稿类型必须为 normal、j 或 exhibition");
-    return [value];
-  }
-  return null;
-}
+import { chartIdParam, intentParam, requestOrigin, songIdParam, submissionIdParam } from "./params.ts";
 
 function selectAdminDownloads(db: ReturnType<typeof getDb>, ids: string | null | undefined, tracks: string | null | undefined, track: string | null | undefined) {
   const selectedIds = parseCsvIds(ids ?? null, { required: false, maxItems: 500, emptyDetail: "请至少选择一份投稿", limitDetail: "一次最多下载 500 份投稿" });
@@ -69,16 +48,6 @@ function findHeader(headers: string[], names: string[], required = true): string
   if (required) throw new ApiError(400, `CSV 缺少字段：${names[0]}`);
   return null;
 }
-
-function requestOrigin(request: Request): string {
-  const url = new URL(request.url);
-  return `${url.protocol}//${url.host}`;
-}
-
-const submissionIdParam = t.Object({ submission_id: t.Numeric() });
-const songIdParam = t.Object({ song_id: t.Numeric() });
-const chartIdParam = t.Object({ chart_id: t.Numeric() });
-const intentParam = t.Object({ intent_id: t.String() });
 
 export const moreRoutes = new Elysia({ name: "more-routes" })
   .get("/api/v1/submissions/j-track", ({ request }) => {
@@ -449,11 +418,17 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const chart = db.query("SELECT * FROM guess_charts WHERE id = ? AND event_id = ?").get(Number(params.chart_id), currentEventId(db)) as Record<string, unknown> | null;
       if (!chart) throw new ApiError(404, "谱面不存在");
       transaction(db, () => {
-        db.query("UPDATE guess_charts SET title=?, author=?, designer=?, level=?, updated_at=? WHERE id=?").run(
-          String(body.title ?? chart.title),
-          String(body.author ?? chart.author),
-          String(body.designer ?? chart.designer),
-          String(body.level ?? chart.level),
+        db.query(
+          `UPDATE guess_charts SET title=?, author=?, designer=?, level=?, lane=?, guess_group_key=?, is_self_selected=?, love_vote_bucket_override=?, updated_at=? WHERE id=?`,
+        ).run(
+          body.title ?? chart.title,
+          body.author ?? chart.author,
+          body.designer ?? chart.designer,
+          body.level ?? chart.level,
+          body.lane ?? chart.lane,
+          body.guess_group_key ?? chart.guess_group_key,
+          body.is_self_selected === undefined ? chart.is_self_selected : body.is_self_selected ? 1 : 0,
+          body.love_vote_bucket_override === undefined ? (chart.love_vote_bucket_override ?? null) : body.love_vote_bucket_override,
           utcNowSqlite(),
           chart.id,
         );
@@ -462,7 +437,20 @@ export const moreRoutes = new Elysia({ name: "more-routes" })
       const updated = db.query("SELECT * FROM guess_charts WHERE id = ?").get(chart.id as number) as Record<string, unknown>;
       return { ...serializeChart(db, updated, null, true), can_preview: chartCanPreview(db, updated) };
     },
-    { ...requireRolesBeforeValidation("admin", "pool_editor"), params: chartIdParam, body: t.Object({ title: t.Optional(t.String()), author: t.Optional(t.String()), designer: t.Optional(t.String()), level: t.Optional(t.String()) }) },
+    {
+      ...requireRolesBeforeValidation("admin", "pool_editor"),
+      params: chartIdParam,
+      body: t.Object({
+        title: t.Optional(t.String({ minLength: 1, maxLength: 200 })),
+        author: t.Optional(t.String({ minLength: 1, maxLength: 100 })),
+        designer: t.Optional(t.String({ maxLength: 200 })),
+        level: t.Optional(t.String({ minLength: 1, maxLength: 20 })),
+        lane: t.Optional(t.String()),
+        guess_group_key: t.Optional(t.String()),
+        is_self_selected: t.Optional(t.Boolean()),
+        love_vote_bucket_override: t.Optional(t.Union([t.Literal("below_14"), t.Literal("at_least_14"), t.Null()])),
+      }),
+    },
   )
   .delete(
     "/api/v1/admin/guess-game/charts/:chart_id",

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getSettings } from "../../core/config.ts";
@@ -8,6 +8,8 @@ import { tableExists, transaction } from "../../db/client.ts";
 import { recordSources } from "../realtime/outbox.ts";
 import { enqueueStorageDeletion, extractedObjectKeys } from "../storage/chartStorage.ts";
 import { drainStorageDeletions } from "../submissions/processing.ts";
+import { prunePermissionsFile, privilegedUserCodes } from "./permissions.ts";
+import { insertEventSettings } from "../events/defaults.ts";
 
 export const RESET_CONFIRMATION = "清除全部数据";
 
@@ -92,31 +94,6 @@ class FileQuarantine {
   }
 }
 
-function prunePermissionsFile(privilegedCodes: Set<string>): [number, string[]] {
-  const path = resolve(getSettings().dataDir, "permissions.json");
-  if (!existsSync(path)) return [0, []];
-  let payload: { users?: unknown };
-  try {
-    payload = JSON.parse(readFileSync(path, "utf8")) as { users?: unknown };
-  } catch (error) {
-    return [0, [`权限配置未清理：${error instanceof Error ? error.message : String(error)}`]];
-  }
-  if (!Array.isArray(payload.users)) return [0, ["权限配置未清理：users 不是数组"]];
-  const kept = payload.users.filter((row) => row && typeof row === "object" && privilegedCodes.has(String((row as { user_code?: unknown }).user_code ?? "").trim()));
-  const removed = payload.users.length - kept.length;
-  if (removed === 0) return [0, []];
-  payload.users = kept;
-  const temporary = resolve(getSettings().dataDir, `.permissions.json.${crypto.randomUUID().replaceAll("-", "")}.tmp`);
-  try {
-    writeFileSync(temporary, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-    renameSync(temporary, path);
-  } catch (error) {
-    rmSync(temporary, { force: true });
-    return [0, [`权限配置未清理：${error instanceof Error ? error.message : String(error)}`]];
-  }
-  return [removed, []];
-}
-
 function resetDatabase(db: Database, currentEventId: number): Record<string, number> {
   const eventIds = ids(db, "SELECT id FROM events");
   const otherEventIds = eventIds.filter((eventId) => eventId !== currentEventId);
@@ -194,14 +171,7 @@ function resetDatabase(db: Database, currentEventId: number): Record<string, num
   deleted.event_settings = eventIds.length ? deleteRows(db, `DELETE FROM event_settings WHERE event_id IN (${inClause(eventIds)})`, ...eventIds) : 0;
   deleted.events = otherEventIds.length ? deleteRows(db, `DELETE FROM events WHERE id IN (${inClause(otherEventIds)})`, ...otherEventIds) : 0;
 
-  const now = utcNowSqlite();
-  db.query(
-    `INSERT INTO event_settings (
-      event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant,
-      true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit,
-      announcement_text, guess_chart_metadata_version, phase_mode, manual_phase, created_at, updated_at
-    ) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'manual', 'registration', ?, ?)`,
-  ).run(currentEventId, now, now);
+  insertEventSettings(db, currentEventId, { phase_mode: "manual", manual_phase: "registration" });
 
   const adminIds = ids(
     db,
@@ -281,19 +251,7 @@ export async function resetAllData(db: Database): Promise<Record<string, unknown
     }
     const warnings = quarantine.finalize();
     await drainStorageDeletions();
-    const privilegedCodes = new Set(
-      (
-        db
-          .query(
-            `SELECT DISTINCT users.user_code AS user_code FROM users
-             JOIN user_roles ON user_roles.user_id = users.id
-             JOIN roles ON roles.id = user_roles.role_id
-             WHERE roles.name IN (?, ?)`,
-          )
-          .all(ADMIN_ROLE, OWNER_ROLE) as Array<{ user_code: string }>
-      ).map((row) => row.user_code),
-    );
-    const [removedPermissionRows, permissionWarnings] = prunePermissionsFile(privilegedCodes);
+    const [removedPermissionRows, permissionWarnings] = prunePermissionsFile(privilegedUserCodes(db));
     warnings.push(...permissionWarnings);
     deleted.permissions_users = removedPermissionRows;
     return {

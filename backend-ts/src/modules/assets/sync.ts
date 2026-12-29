@@ -1,6 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import jpeg from "jpeg-js";
 import sharp, { type Sharp } from "sharp";
 import { getSettings, repoRoot } from "../../core/config.ts";
 import { MAX_IMAGE_PIXELS } from "../guessGame/importer.ts";
@@ -80,22 +79,11 @@ const COVER_PREFIX = "/api/v1/assets/guess-covers/";
 const MAX_THUMBNAIL_INPUT_PIXELS = MAX_IMAGE_PIXELS * 2;
 
 async function openCoverForThumbnail(coverFile: string): Promise<Sharp> {
-  const raw = readFileSync(coverFile);
-  const image = sharp(raw, { limitInputPixels: MAX_THUMBNAIL_INPUT_PIXELS });
+  const image = sharp(coverFile, { limitInputPixels: MAX_THUMBNAIL_INPUT_PIXELS });
   const meta = await image.metadata();
   const pixels = (meta.width ?? 0) * (meta.height ?? 0);
   if (pixels > MAX_THUMBNAIL_INPUT_PIXELS) {
     throw new Error(`Input image exceeds pixel limit`);
-  }
-  // libvips converts CMYK JPEG differently from Pillow. jpeg-js matches Pillow's RGB.
-  if (meta.format === "jpeg" && meta.space === "cmyk") {
-    const decoded = jpeg.decode(raw, {
-      useTArray: true,
-      formatAsRGBA: false,
-      maxResolutionInMP: Math.ceil(MAX_THUMBNAIL_INPUT_PIXELS / 1_000_000) + 1,
-      maxMemoryUsageInMB: 1024,
-    });
-    return sharp(decoded.data, { raw: { width: decoded.width, height: decoded.height, channels: 3 } });
   }
   return image;
 }

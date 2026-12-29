@@ -6,6 +6,7 @@ import { ApiError } from "../../core/errors.ts";
 import { casefold } from "../../core/casefold.ts";
 import { formatNaiveJson, utcNowSqlite } from "../../core/time.ts";
 import { transaction } from "../../db/client.ts";
+import { SlidingWindowLimiter } from "../../core/windowLimiter.ts";
 
 export const MAX_BAN_FILE_BYTES = 10 * 1024 * 1024;
 const MATCH_TITLE_THRESHOLD = 85;
@@ -17,7 +18,14 @@ const TITLE_HEADERS = new Set(["曲名", "songname", "title"]);
 const ARTIST_HEADERS = new Set(["作者", "artist", "author"]);
 const REMARK_HEADERS = new Set(["备注", "remark", "note"]);
 
-const recentQueries = new Map<number, number[]>();
+const QUERY_RATE_WINDOW_SECONDS = 30;
+const QUERY_RATE_LIMIT = 60;
+const QUERY_RATE_MAX_USERS = 10_000;
+const queryLimiter = new SlidingWindowLimiter({ windowSeconds: QUERY_RATE_WINDOW_SECONDS, maxKeys: QUERY_RATE_MAX_USERS });
+
+export function resetQueryRateLimits(): void {
+  queryLimiter.reset();
+}
 
 export function normalizeText(value: string | null | undefined): string {
   const normalized = casefold(String(value ?? "").normalize("NFKC"));
@@ -25,11 +33,11 @@ export function normalizeText(value: string | null | undefined): string {
 }
 
 export function enforceQueryRateLimit(userId: number, now = Date.now() / 1000): void {
-  const queries = recentQueries.get(userId) ?? [];
-  const kept = queries.filter((item) => now - item <= 30);
-  if (kept.length >= 60) throw new ApiError(429, "查重请求过于频繁，请稍后再试");
-  kept.push(now);
-  recentQueries.set(userId, kept);
+  const key = String(userId);
+  if (queryLimiter.retryAfter(key, QUERY_RATE_LIMIT, now) != null) {
+    throw new ApiError(429, "查重请求过于频繁，请稍后再试");
+  }
+  queryLimiter.record(key, now);
 }
 
 export async function parseBanWorkbook(raw: Buffer): Promise<{ entries: Array<{ roundLabel: string; songName: string; artist: string; remark: string; rowNumber: number }>; issues: string[] }> {

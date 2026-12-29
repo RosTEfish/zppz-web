@@ -375,9 +375,9 @@ async function writePublicZip(target: string, files: Array<[string, string]>): P
   const entries = [];
   for (const [name, path] of files) {
     if (name === "maidata.txt") {
-      entries.push({ name, data: await formatPublicMaidata(readFileSync(path)), stored: false, unixPermissions: 0o600 });
+      entries.push({ name, data: await formatPublicMaidata(readFileSync(path)), stored: false });
     } else {
-      entries.push({ name, path, stored: true, unixPermissions: 0o100644 });
+      entries.push({ name, path, stored: true });
     }
   }
   await writeZipFile(target, entries);

@@ -5,7 +5,7 @@ import { extname, join, posix } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getSettings } from "../../core/config.ts";
 import { ApiError } from "../../core/errors.ts";
-import { formatNaiveJson, utcNowSqlite } from "../../core/time.ts";
+import { formatNaiveJson, formatSqliteUtc, parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
 import { getRow, transaction, type Row } from "../../db/client.ts";
 import { enqueueStorageDeletion, isExtractedStorage, previewKeysFromManifest } from "../storage/chartStorage.ts";
 import { getObjectStore, materializedObject } from "../storage/objectStorage.ts";
@@ -255,10 +255,11 @@ export function deletePreviewBundle(db: Database, eventId: number, sourceType: s
 
 function previewExpiry(ttlSeconds: number): { text: string; date: Date } {
   const now = utcNowSqlite();
-  const parsed = new Date(`${now.replace(" ", "T")}Z`);
+  const parsed = parseSqliteUtc(now)!;
   const expires = new Date(parsed.getTime() + ttlSeconds * 1000);
+  // Keep the stored microseconds so the JSON timestamp keeps 6 fractional digits.
   const fraction = (now.includes(".") ? now.slice(now.indexOf(".") + 1) : "000000").padEnd(6, "0").slice(0, 6);
-  const sqlite = `${expires.toISOString().slice(0, 19).replace("T", " ")}.${fraction}`;
+  const sqlite = `${formatSqliteUtc(expires).slice(0, 19)}.${fraction}`;
   return { text: formatNaiveJson(sqlite) ?? sqlite.replace(" ", "T"), date: expires };
 }
 

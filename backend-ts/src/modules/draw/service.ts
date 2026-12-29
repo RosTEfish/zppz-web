@@ -1,11 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { randomInt } from "node:crypto";
 import { ApiError } from "../../core/errors.ts";
+import { publicUserPayload, userPayload } from "../../core/roles.ts";
+import { loadUserWithRoles } from "../../core/session.ts";
 import { parseSqliteUtc, utcNowSqlite } from "../../core/time.ts";
 import { can, getPhaseStatus } from "../events/phasePolicy.ts";
 import { recordSources } from "../realtime/outbox.ts";
 import { transaction } from "../../db/client.ts";
-import { currentEventId } from "../../http/helpers.ts";
+import { currentEventId, serializeSong } from "../../http/helpers.ts";
+import { formatNaiveJson } from "../../core/time.ts";
 
 const DRAW_CATEGORIES = ["A", "B", "C"];
 
@@ -175,4 +178,18 @@ export function assertSongPoolComplete(db: Database, eventId: number, limits: { 
     .map((user) => `${user.code}（${user.count}/${user.required}）`)
     .join("、");
   throw new ApiError(409, `以下账号尚未投满曲池：${preview}${incomplete.length > 10 ? ` 等 ${incomplete.length} 人` : ""}`);
+}
+
+export function serializeDrawAssignment(db: Database, row: AssignmentRow, includePrivate = false) {
+  const user = loadUserWithRoles(db, Number(row.assigned_to_id))!;
+  const song = db.query("SELECT * FROM songs WHERE id = ?").get(row.song_id as number) as Record<string, unknown>;
+  return {
+    id: row.id,
+    assigned_to: includePrivate ? userPayload(user) : publicUserPayload(user),
+    song: serializeSong(db, song, includePrivate),
+    status: row.status,
+    draw_kind: row.draw_kind,
+    replaces_assignment_id: row.replaces_assignment_id,
+    created_at: formatNaiveJson(String(row.created_at)),
+  };
 }

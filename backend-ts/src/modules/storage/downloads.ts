@@ -1,7 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream, statSync } from "node:fs";
 import { Writable } from "node:stream";
-import JSZip from "jszip";
 import {
   BlobReader,
   configure,
@@ -33,14 +31,7 @@ export function safeDownloadName(value: string, fallback: string): string {
 export function requireDownloadToken(value: string | null | undefined): string | null {
   if (value == null || value === "") return null;
   if (!DOWNLOAD_TOKEN_PATTERN.test(value)) {
-    throw new ApiError(422, [
-      {
-        type: "string_pattern_mismatch",
-        loc: ["query", "download_token"],
-        msg: "String should match pattern '^[a-f0-9]{32}$'",
-        input: value,
-      },
-    ]);
+    throw new ApiError(422, [{ msg: "String should match pattern '^[a-f0-9]{32}$'" }]);
   }
   return value;
 }
@@ -68,45 +59,10 @@ export function parseCsvIds(
   return result;
 }
 
+/** RFC 5987/6266 attachment header for a download filename. */
 export function contentDisposition(fileName: string): string {
   const asciiName = fileName.replace(/[^\x20-\x7e]/g, "").replaceAll('"', "") || "download";
   return `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
-}
-
-/** Starlette FileResponse Content-Disposition for a download filename. */
-export function fileDownloadDisposition(fileName: string): string {
-  const quoted = pythonQuote(fileName);
-  if (quoted !== fileName) return `attachment; filename*=utf-8''${quoted}`;
-  return `attachment; filename="${fileName}"`;
-}
-
-function pythonQuote(value: string): string {
-  return Buffer.from(value, "utf8").reduce((encoded, byte) => {
-    const char = String.fromCharCode(byte);
-    if (/[A-Za-z0-9_.\-/]/.test(char)) return encoded + char;
-    return `${encoded}%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
-  }, "");
-}
-
-export type ZipEntry = { name: string; data: Buffer; stored?: boolean; unixPermissions?: number; externalAttr?: number };
-
-/** Build a ZIP archive. Media defaults to stored; text can be deflated. */
-export async function buildZip(entries: ZipEntry[]): Promise<Buffer> {
-  const zip = new JSZip();
-  // JSZip writes DOS timestamps with UTC getters. Python zipfile writes local time.
-  const now = new Date();
-  const stamp = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()));
-  for (const entry of entries) {
-    const stored = entry.stored !== false;
-    zip.file(entry.name, entry.data, {
-      compression: stored ? "STORE" : "DEFLATE",
-      binary: true,
-      createFolders: false,
-      date: stamp,
-      unixPermissions: entry.unixPermissions ?? 0o100644,
-    });
-  }
-  return Buffer.from(await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", platform: "UNIX" }));
 }
 
 export type FileZipEntry = { name: string; stored?: boolean; unixPermissions?: number } & ({ path: string; data?: undefined } | { data: Uint8Array; path?: undefined });
@@ -183,7 +139,7 @@ export async function prepareStreamingZip(entries: BatchZipEntry[], fileName: st
   for (const entry of entries) {
     zip.addBlob(entry.name, Bun.file(entry.path), { unixMode: 0o100644 });
   }
-  if (report) zip.addUint8Array("_下载报告.txt", Buffer.from(report), { externalFileAttributes: 25165824 });
+  if (report) zip.addUint8Array("_下载报告.txt", Buffer.from(report));
   const options: ZipDirectoryEntryExportOptions = {
     level: 0,
     bufferedWrite: false,
@@ -212,19 +168,9 @@ export async function prepareStreamingZip(entries: BatchZipEntry[], fileName: st
   };
 }
 
-function pythonMtimeSeconds(mtimeNs: bigint): number {
-  return Number(mtimeNs / 1_000_000_000n) + Number(mtimeNs % 1_000_000_000n) * 1e-9;
-}
-
-function pythonFloatStr(value: number): string {
-  const text = String(value);
-  return /[.eE]/.test(text) ? text : `${text}.0`;
-}
-
 export function fileStatHeaders(path: string): Record<string, string> {
   const stat = statSync(path, { bigint: true });
-  const mtime = pythonMtimeSeconds(stat.mtimeNs);
-  const etag = createHash("md5").update(`${pythonFloatStr(mtime)}-${stat.size}`).digest("hex");
+  const etag = `${stat.mtimeNs.toString(16)}-${stat.size.toString(16)}`;
   return {
     "accept-ranges": "bytes",
     "last-modified": new Date(Number(stat.mtimeMs)).toUTCString(),
@@ -233,22 +179,20 @@ export function fileStatHeaders(path: string): Record<string, string> {
   };
 }
 
-const TEMP_FILE_RETENTION_MS = 60_000;
-
 /**
- * Serve a temporary ZIP as a native file body: Bun drops Content-Length for JavaScript streams.
- * The response keeps its own descriptor, so removing the file while it is being sent is safe.
+ * Serve a temporary ZIP with a native file body so Bun keeps Content-Length.
+ * The opened descriptor stays valid after the temporary directory is removed.
  */
 export function tempFileDownloadResponse(path: string, fileName: string, cleanup: () => void): Response {
-  setTimeout(cleanup, TEMP_FILE_RETENTION_MS).unref();
-  return new Response(Bun.file(path), {
-    headers: {
-      ...DOWNLOAD_HEADERS,
-      ...fileStatHeaders(path),
-      "content-type": "application/zip",
-      "Content-Disposition": fileDownloadDisposition(fileName),
-    },
-  });
+  const headers = {
+    ...DOWNLOAD_HEADERS,
+    ...fileStatHeaders(path),
+    "content-type": "application/zip",
+    "Content-Disposition": contentDisposition(fileName),
+  };
+  const response = new Response(Bun.file(path), { headers });
+  setTimeout(cleanup, 0).unref();
+  return response;
 }
 
 export function fileDownloadResponse(path: string, fileName: string): Response {
@@ -257,7 +201,7 @@ export function fileDownloadResponse(path: string, fileName: string): Response {
       ...DOWNLOAD_HEADERS,
       ...fileStatHeaders(path),
       "content-type": "application/octet-stream",
-      "Content-Disposition": fileDownloadDisposition(fileName),
+      "Content-Disposition": contentDisposition(fileName),
     },
   });
 }
@@ -266,84 +210,97 @@ export function redirectDownload(url: string): Response {
   return new Response(null, { status: 307, headers: { location: url, "cache-control": "private, no-store" } });
 }
 
+type ByteRange = { start: number; end: number };
+
+function parseSingleByteRange(header: string, size: number): ByteRange | "malformed" | "unsatisfiable" | "multiple" {
+  const splitAt = header.indexOf("=");
+  if (splitAt < 0) return "malformed";
+  if (header.slice(0, splitAt).trim().toLowerCase() !== "bytes") return "malformed";
+  const rangeText = header.slice(splitAt + 1);
+  if (rangeText.includes(",")) return "multiple";
+  const part = rangeText.trim();
+  if (!part || !part.includes("-")) return "malformed";
+  const dash = part.indexOf("-");
+  const startText = part.slice(0, dash).trim();
+  const endText = part.slice(dash + 1).trim();
+  if ((startText && !/^\d+$/.test(startText)) || (endText && !/^\d+$/.test(endText))) return "malformed";
+  if (!startText && !endText) return "malformed";
+  if (!startText) {
+    const suffix = Number(endText);
+    if (!suffix) return "unsatisfiable";
+    return { start: Math.max(size - suffix, 0), end: size };
+  }
+  const start = Number(startText);
+  const end = endText ? Math.min(Number(endText) + 1, size) : size;
+  if (start >= size) return "unsatisfiable";
+  if (start >= end) return "malformed";
+  return { start, end };
+}
+
+function sliceStream(body: ReadableStream<Uint8Array>, start: number, end: number): ReadableStream<Uint8Array> {
+  const reader = body.getReader();
+  let position = 0;
+  let remaining = end - start;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        while (remaining > 0) {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+            return;
+          }
+          if (!value?.byteLength) continue;
+          const chunkStart = position;
+          position += value.byteLength;
+          if (position <= start) continue;
+          const offset = Math.max(0, start - chunkStart);
+          const take = Math.min(value.byteLength - offset, remaining);
+          controller.enqueue(value.subarray(offset, offset + take));
+          remaining -= take;
+          if (remaining === 0) {
+            await reader.cancel().catch(() => undefined);
+            controller.close();
+            return;
+          }
+        }
+        await reader.cancel().catch(() => undefined);
+        controller.close();
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+/** Handle a single-range request without buffering the whole file. Multiple ranges fall back to the full 200 response. */
 export async function rangedFileResponse(request: Request, response: Response): Promise<Response | null> {
   if (response.status !== 200 || response.headers.get("accept-ranges") !== "bytes") return null;
   const header = request.headers.get("range");
   if (!header || (request.method !== "GET" && request.method !== "HEAD")) return null;
   const ifRange = request.headers.get("if-range");
   if (ifRange && ifRange !== response.headers.get("etag") && ifRange !== response.headers.get("last-modified")) return null;
-  const bytes = Buffer.from(await response.arrayBuffer());
-  const parsed = parseByteRanges(header, bytes.length);
+  const size = Number(response.headers.get("content-length"));
+  if (!Number.isFinite(size) || size < 0) return null;
+  const parsed = parseSingleByteRange(header, size);
+  if (parsed === "multiple") return null;
+  if (parsed === "malformed") {
+    await response.body?.cancel().catch(() => undefined);
+    return new Response("Malformed range header.", { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
+  }
   if (parsed === "unsatisfiable") {
-    return new Response(null, { status: 416, headers: { "content-range": `bytes */${bytes.length}`, "content-type": "text/plain; charset=utf-8" } });
+    await response.body?.cancel().catch(() => undefined);
+    return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}`, "content-type": "text/plain; charset=utf-8" } });
   }
-  if (typeof parsed === "string") {
-    return new Response(parsed, { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
-  }
-  if (!parsed.length) return new Response(bytes, { status: 200, headers: response.headers });
-  if (parsed.length === 1) {
-    const range = parsed[0]!;
-    const slice = bytes.subarray(range.start, range.end);
-    const headers = new Headers(response.headers);
-    headers.set("content-range", `bytes ${range.start}-${range.end - 1}/${bytes.length}`);
-    headers.set("content-length", String(slice.length));
-    return new Response(slice, { status: 206, headers });
-  }
-  const boundary = randomBytes(13).toString("hex");
-  const contentType = response.headers.get("content-type") ?? "application/octet-stream";
-  const parts: Buffer[] = [];
-  for (const range of parsed) {
-    parts.push(
-      Buffer.from(
-        `--${boundary}\r\nContent-Type: ${contentType}\r\nContent-Range: bytes ${range.start}-${range.end - 1}/${bytes.length}\r\n\r\n`,
-        "latin1",
-      ),
-    );
-    parts.push(bytes.subarray(range.start, range.end));
-    parts.push(Buffer.from("\r\n"));
-  }
-  parts.push(Buffer.from(`--${boundary}--`, "latin1"));
-  const body = Buffer.concat(parts);
   const headers = new Headers(response.headers);
-  headers.set("content-type", `multipart/byteranges; boundary=${boundary}`);
-  headers.set("content-length", String(body.length));
-  return new Response(body, { status: 206, headers });
-}
-
-function parseByteRanges(header: string, size: number): Array<{ start: number; end: number }> | string | "unsatisfiable" {
-  const splitAt = header.indexOf("=");
-  if (splitAt < 0) return "Malformed range header.";
-  const units = header.slice(0, splitAt).trim().toLowerCase();
-  const rangeText = header.slice(splitAt + 1);
-  if (units !== "bytes") return "Only support bytes range";
-  if (rangeText.split(",").length > 100) return [];
-  const ranges: Array<{ start: number; end: number }> = [];
-  for (const raw of rangeText.split(",")) {
-    const part = raw.trim();
-    if (!part || part === "-" || !part.includes("-")) continue;
-    const dash = part.indexOf("-");
-    const startText = part.slice(0, dash).trim();
-    const endText = part.slice(dash + 1).trim();
-    try {
-      const start = startText ? Number.parseInt(startText, 10) : Math.max(size - Number.parseInt(endText, 10), 0);
-      const end = startText && endText && Number.parseInt(endText, 10) < size ? Number.parseInt(endText, 10) + 1 : size;
-      if (!Number.isInteger(start) || !Number.isInteger(end) || (startText && Number.isNaN(Number(startText))) || (endText && Number.isNaN(Number(endText)))) continue;
-      if ((startText && !/^[+-]?\d+$/.test(startText)) || (endText && !/^[+-]?\d+$/.test(endText))) continue;
-      ranges.push({ start, end });
-    } catch {
-      continue;
-    }
+  headers.set("content-range", `bytes ${parsed.start}-${parsed.end - 1}/${size}`);
+  headers.set("content-length", String(parsed.end - parsed.start));
+  if (request.method === "HEAD" || !response.body || parsed.end === parsed.start) {
+    await response.body?.cancel().catch(() => undefined);
+    return new Response(null, { status: 206, headers });
   }
-  if (!ranges.length) return "Range header: range must be requested";
-  if (ranges.some((range) => !(range.start >= 0 && range.start < size))) return "unsatisfiable";
-  if (ranges.some((range) => range.start >= range.end)) return "Range header: start must be less than end";
-  if (ranges.length === 1) return ranges;
-  ranges.sort((left, right) => left.start - right.start || left.end - right.end);
-  const merged = [ranges[0]!];
-  for (const range of ranges.slice(1)) {
-    const last = merged[merged.length - 1]!;
-    if (range.start <= last.end) last.end = Math.max(last.end, range.end);
-    else merged.push(range);
-  }
-  return merged;
+  return new Response(sliceStream(response.body, parsed.start, parsed.end), { status: 206, headers });
 }

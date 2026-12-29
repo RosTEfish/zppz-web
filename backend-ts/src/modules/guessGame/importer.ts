@@ -5,6 +5,7 @@ import { MP3 } from "jamp3";
 import { parseBuffer } from "music-metadata";
 import sharp from "sharp";
 import { decodeMaidataBytes } from "../simai/decodeMaidata.ts";
+import { INOTE_PATTERN } from "../simai/inote.ts";
 import { extractListedMembers, listArchiveMembers, MISSING_SEVENZIP_ERROR, type ListedMember } from "./sevenzip.ts";
 
 export const SUPPORTED_ARCHIVE_SUFFIXES = new Set([".zip", ".7z", ".rar"]);
@@ -183,7 +184,7 @@ export function parseMaidata(text: string): { title: string; author: string; lev
   const slotDesigners: Record<string, string> = {};
   const seen = new Set<string>();
   const playable = new Set(
-    [...text.matchAll(/^&inote_([1-7])=(.*?)(?=^&[A-Za-z0-9_]+=|$(?![\s\S]))/gims)].filter((match) => match[2]?.trim()).map((match) => match[1]!),
+    [...text.matchAll(INOTE_PATTERN)].filter((match) => match[3]?.trim()).map((match) => match[2]!),
   );
   const levels: ParsedLevel[] = [];
   for (const line of text.split(/\r?\n/)) {

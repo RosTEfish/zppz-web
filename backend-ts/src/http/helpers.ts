@@ -3,12 +3,13 @@ import { extname, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import { getSettings, repoRoot } from "../core/config.ts";
 import { ApiError } from "../core/errors.ts";
-import { hasRole, isOwner, publicUserPayload, userPayload, type UserRow } from "../core/roles.ts";
+import { hasRole, isOwner, OWNER_INHERITED_ROLES, publicUserPayload, userPayload, type UserRow } from "../core/roles.ts";
 import { loadUserWithRoles } from "../core/session.ts";
 import { formatAwareJson, formatNaiveJson, utcNowSqlite } from "../core/time.ts";
 import { getDb, transaction } from "../db/client.ts";
 import { fileStatHeaders } from "../modules/storage/downloads.ts";
-import { getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
+import { can, getPhaseStatus, PHASES } from "../modules/events/phasePolicy.ts";
+import { createEventWithDefaults } from "../modules/events/defaults.ts";
 
 export const FRONTEND_HTML_CACHE_CONTROL = "public, max-age=0, s-maxage=60, stale-while-revalidate=300";
 export const TEXT_RESOURCE_CACHE_CONTROL = "public, max-age=300";
@@ -16,12 +17,10 @@ export const PUBLIC_API_CACHE_CONTROL = "public, max-age=30, s-maxage=30, stale-
 export const ANONYMOUS_BOOTSTRAP_CACHE_CONTROL = "public, max-age=0, s-maxage=30, stale-while-revalidate=60";
 
 export function requireRoles(user: UserRow, roles: string[]): void {
-  if (isOwner(user) && roles.some((role) => role === "admin" || role === "pool_editor" || role === "owner")) return;
-  if (roles.includes("owner") && isOwner(user)) return;
+  if (isOwner(user) && roles.some((role) => OWNER_INHERITED_ROLES.has(role))) return;
   if (roles.some((role) => hasRole(user, role))) return;
   throw new ApiError(403, "没有权限执行此操作");
 }
-
 
 export function currentEventId(db: Database = getDb()): number {
   const current = () => db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;
@@ -30,13 +29,7 @@ export function currentEventId(db: Database = getDb()): number {
   return transaction(db, () => {
     const raced = current();
     if (raced) return raced.id;
-    const now = utcNowSqlite();
-    db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES ('这谱谱这 #5', 'zppz-current', 1, ?, ?)").run(now, now);
-    const { id } = db.query("SELECT id FROM events WHERE slug = 'zppz-current'").get() as { id: number };
-    db.query(
-      `INSERT INTO event_settings (event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant, true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit, announcement_text, guess_chart_metadata_version, phase_mode, created_at, updated_at) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', ?, ?)`,
-    ).run(id, now, now);
-    return id;
+    return createEventWithDefaults(db);
   });
 }
 
@@ -124,21 +117,78 @@ export function latestFile(folder: string, suffixes: Set<string>): string | null
   return files[0] ?? null;
 }
 
+export function contentTypeFor(path: string): string {
+  switch (extname(path).toLowerCase()) {
+    case ".js":
+    case ".mjs":
+      return "text/javascript; charset=utf-8";
+    case ".css":
+      return "text/css; charset=utf-8";
+    case ".html":
+    case ".htm":
+      return "text/html; charset=utf-8";
+    case ".json":
+      return "application/json";
+    case ".svg":
+      return "image/svg+xml";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".gif":
+      return "image/gif";
+    case ".ico":
+      return "image/vnd.microsoft.icon";
+    case ".woff":
+      return "font/woff";
+    case ".woff2":
+      return "font/woff2";
+    case ".txt":
+      return "text/plain; charset=utf-8";
+    case ".webmanifest":
+      return "application/manifest+json";
+    case ".wasm":
+      return "application/wasm";
+    case ".pdf":
+      return "application/pdf";
+    default:
+      return "application/octet-stream";
+  }
+}
+
 export function fileResponse(path: string, headers: Record<string, string>, mediaType?: string): Response {
   const bytes = readFileSync(path);
-  return new Response(bytes, { headers: { ...fileStatHeaders(path), ...(mediaType ? { "content-type": mediaType } : {}), ...headers } });
+  return new Response(bytes, {
+    headers: { ...fileStatHeaders(path), "content-type": mediaType ?? contentTypeFor(path), ...headers },
+  });
 }
 
 export function frontendDist(): string {
   return resolve(repoRoot(), "frontend/dist");
 }
 
-export function requireCapability(db: Database, capability: "song_pool_edit" | "submission" | "swap" | "normal_submission_public" | "author_guess" | "quality_vote", detail: string): void {
+export function requireCapability(
+  db: Database,
+  capability: "song_pool_edit" | "submission" | "swap" | "normal_submission_public" | "author_guess" | "quality_vote",
+  detail: string,
+): void {
   if (!getPhaseStatus(db).capabilities[capability]) throw new ApiError(409, detail);
 }
 
 export function count(db: Database, sql: string, ...params: Array<string | number>): number {
   return (db.query(sql).get(...params) as { n: number }).n;
+}
+
+export function guessAvailability(db: Database = getDb()): { available: boolean } {
+  const eventId = currentEventId(db);
+  const publicOnly = !can(getPhaseStatus(db), "normal_submission_public");
+  const available = publicOnly
+    ? db.query("SELECT id FROM guess_charts WHERE event_id = ? AND source_submission_type IN ('admin','j','exhibition') LIMIT 1").get(eventId)
+    : db.query("SELECT id FROM guess_charts WHERE event_id = ? LIMIT 1").get(eventId);
+  return { available: Boolean(available) };
 }
 
 export function phaseSchedule(db: Database = getDb()) {

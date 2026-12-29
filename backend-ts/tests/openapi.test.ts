@@ -56,5 +56,16 @@ describe("bun openapi export", () => {
     expect(stats.parameters?.find((item) => item.name === "include_details")?.schema?.type).toBe("boolean");
     expect(document.paths["/api/v1/submissions"]?.post).toBeTruthy();
     expect(document.paths["/api/v1/submissions/{submission_id}/replace"]?.post).toBeTruthy();
+    const chartCreate = (document.components as { schemas?: Record<string, { properties?: Record<string, unknown> }> } | undefined)?.schemas?.GuessChartCreate;
+    expect(Object.keys(chartCreate?.properties ?? {})).toEqual(expect.arrayContaining([
+      "title",
+      "author",
+      "designer",
+      "level",
+      "lane",
+      "guess_group_key",
+      "is_self_selected",
+      "love_vote_bucket_override",
+    ]));
   });
 });

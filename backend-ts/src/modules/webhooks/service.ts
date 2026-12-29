@@ -5,6 +5,7 @@ import { BlockList, isIP } from "node:net";
 import { basename, extname, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
 import sharp from "sharp";
+import { canonicalJson } from "../../core/canonicalJson.ts";
 import { getSettings } from "../../core/config.ts";
 import { ApiError } from "../../core/errors.ts";
 import { hashToken } from "../../core/session.ts";
@@ -25,13 +26,6 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const newId = () => crypto.randomUUID().replaceAll("-", "");
 const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 const compare = (first: string, second: string) => (first < second ? -1 : first > second ? 1 : 0);
-
-/** Same bytes as Python's `json.dumps(sort_keys=True, separators=(",", ":"))`. Stored fingerprints depend on it. */
-function sortedJson(value: unknown): string {
-  return JSON.stringify(value, (_key, item) =>
-    item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([first], [second]) => compare(first, second))) : item,
-  );
-}
 
 function subscribedEvents(endpoint: Row): string[] {
   try {
@@ -180,7 +174,7 @@ export async function validateCallbackUrl(value: string): Promise<string> {
 
 /** POST a signed event. The signature covers the exact bytes that are sent. */
 function postSigned(integration: Row, callbackUrl: string, eventId: string, payload: unknown): Promise<Response> {
-  const body = Buffer.from(sortedJson(payload));
+  const body = Buffer.from(canonicalJson(payload));
   const timestamp = Math.floor(Date.now() / 1000);
   return fetch(callbackUrl, {
     method: "POST",
@@ -231,7 +225,7 @@ export async function upsertEndpoint(db: Database, integration: Row, callbackUrl
       existing &&
       ["active", "failing"].includes(String(existing.status)) &&
       existing.callback_url === url &&
-      sortedJson(subscribedEvents(existing).sort()) === eventJson &&
+      canonicalJson(subscribedEvents(existing).sort()) === eventJson &&
       existing.schema_version === schemaVersion
     ) {
       return { endpoint: existing, unchanged: true };
@@ -318,7 +312,7 @@ export function revokeIntegration(db: Database, integration: Row): void {
 function insertEvent(db: Database, eventId: number, payload: { event_id: string; event_type: string; source: { type: string; revision: number } }, sourceId: number, now: string): void {
   db.query(
     "INSERT INTO webhook_events (id, event_id, event_type, source_type, source_id, revision, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  ).run(payload.event_id, eventId, payload.event_type, payload.source.type, sourceId, payload.source.revision, sortedJson(payload), now, now);
+  ).run(payload.event_id, eventId, payload.event_type, payload.source.type, sourceId, payload.source.revision, canonicalJson(payload), now, now);
 }
 
 function queueDelivery(db: Database, webhookEventId: string, endpointId: unknown, now: string): void {
@@ -495,7 +489,7 @@ function publicationSources(db: Database, eventId: number): Source[] {
       type,
       id,
       version,
-      fingerprint: sha256(sortedJson({ ...summary, levels: levels.map(({ slot, level, designer }) => ({ slot, level, designer })), source_version: version })),
+      fingerprint: sha256(canonicalJson({ ...summary, levels: levels.map(({ slot, level, designer }) => ({ slot, level, designer })), source_version: version })),
       chartSet: { ...summary, levels, page_url: `${getSettings().publicBaseUrl}/guess` },
       coverPath: String(rows.find((row) => row.cover_path)?.cover_path ?? ""),
     });
@@ -523,7 +517,7 @@ function savePublicationState(db: Database, eventId: number, source: Source, rev
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (event_id, source_type, source_id) DO UPDATE SET revision=excluded.revision, fingerprint=excluded.fingerprint, source_version=excluded.source_version,
        snapshot_json=excluded.snapshot_json, last_published_at=excluded.last_published_at, updated_at=excluded.updated_at`,
-  ).run(eventId, source.type, source.id, revision, source.fingerprint, source.version, sortedJson(source.chartSet), now, now, now, now);
+  ).run(eventId, source.type, source.id, revision, source.fingerprint, source.version, canonicalJson(source.chartSet), now, now, now, now);
 }
 
 function visibilityKey(db: Database): string {

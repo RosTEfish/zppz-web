@@ -5,9 +5,7 @@ import {
   normalizeChartText,
 } from "./chartNormalization.ts";
 import { decodeMaidataBytes } from "./decodeMaidata.ts";
-
-const INOTE_PATTERN =
-  /(^&inote_([1-7])=)([\s\S]*?)(?=^&[A-Za-z0-9_]+=|(?![\s\S]))/gim;
+import { INOTE_PATTERN } from "./inote.ts";
 
 function stripCrLfEnds(text: string): string {
   let start = 0;

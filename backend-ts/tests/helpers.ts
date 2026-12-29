@@ -1,6 +1,6 @@
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { expect } from "bun:test";
 import type { Database } from "bun:sqlite";
 import sharp from "sharp";
@@ -9,7 +9,7 @@ import { closeDb, openDatabase, setDb } from "../src/db/client.ts";
 import { prepareDatabase } from "../src/db/prepare.ts";
 import { createApp } from "../src/http/app.ts";
 import { resetLoginAttempts } from "../src/modules/auth/rateLimit.ts";
-import { buildZip } from "../src/modules/storage/downloads.ts";
+import { buildZip } from "./zip.ts";
 import { resetObjectStore, setObjectStore, type ObjectStore } from "../src/modules/storage/objectStorage.ts";
 
 export type App = ReturnType<typeof createApp>;
@@ -190,4 +190,11 @@ export async function uploadThroughIntent(app: App, cookie: string, payload: Buf
   const confirmed = await call(app, "POST", `/api/v1/submissions/upload-intents/${intent.id}/complete`, { cookie });
   expect(confirmed.status).toBe(200);
   return { intent, job: (await confirmed.json()) as Record<string, any> };
+}
+
+/** Find an emitted frontend asset with the given suffix (tests run after `bun run build`). */
+export function frontendAsset(suffix: string): string | null {
+  const dir = resolve(import.meta.dir, "../../frontend/dist/assets");
+  if (!existsSync(dir)) return null;
+  return readdirSync(dir).find((name) => name.endsWith(suffix)) ?? null;
 }

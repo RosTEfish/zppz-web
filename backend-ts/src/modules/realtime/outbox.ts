@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { canonicalJson } from "../../core/canonicalJson.ts";
 import { utcNowSqlite } from "../../core/time.ts";
 
 const TOPIC_SCOPE: Record<string, string> = {
@@ -9,16 +10,6 @@ const TOPIC_SCOPE: Record<string, string> = {
   "swap.updated": "authenticated",
 };
 
-function sortKeys(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sortKeys);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, item]) => [key, sortKeys(item)]),
-  );
-}
-
 export function recordDomainEvent(
   db: Database,
   topic: string,
@@ -28,7 +19,7 @@ export function recordDomainEvent(
   const scope = TOPIC_SCOPE[topic] ?? "public";
   db.query(
     "INSERT INTO domain_events (topic, scope, subject_user_id, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
-  ).run(topic, scope, subjectUserId, JSON.stringify(sortKeys(payload)), utcNowSqlite());
+  ).run(topic, scope, subjectUserId, canonicalJson(payload), utcNowSqlite());
 }
 
 export function recordSources(db: Database, topic: string, sources: string[]): void {

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resetSettingsCache } from "../src/core/config.ts";
 import { openDatabase } from "../src/db/client.ts";
-import { LATEST_REVISION, migrate } from "../src/db/migrate.ts";
+import { LATEST_REVISION, migrate, purgeLegacySubmissions } from "../src/db/migrate.ts";
 
 describe("sql migrations", () => {
   test("empty database reaches the latest revision and keeps partial unique indexes", () => {
@@ -33,5 +34,45 @@ describe("sql migrations", () => {
     const count = db.query("SELECT COUNT(*) AS n FROM schema_migrations").get() as { n: number };
     expect(count.n).toBe(21);
     db.close();
+  });
+
+  test("migration SQL errors are not swallowed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "zppz-migrate-error-"));
+    const db = openDatabase(join(dir, "app.db"));
+    db.exec("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)");
+    db.exec("INSERT INTO alembic_version (version_num) VALUES ('0019_submission_has_readme')");
+    db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY)");
+    db.exec("CREATE TABLE guess_charts (id INTEGER PRIMARY KEY, love_vote_bucket_override TEXT)");
+    expect(() => migrate(db)).toThrow(/duplicate column name/);
+    const applied = db.query("SELECT id FROM schema_migrations WHERE id = '0020_love_vote_bucket_override'").get();
+    expect(applied).toBeNull();
+    db.close();
+  });
+
+  test("legacy submission purge deletes stored files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "zppz-migrate-purge-"));
+    const previous = process.env.DATA_DIR;
+    process.env.DATA_DIR = dir;
+    resetSettingsCache();
+    try {
+      const db = openDatabase(":memory:");
+      db.exec(`
+        CREATE TABLE events (id INTEGER PRIMARY KEY, is_current BOOLEAN);
+        CREATE TABLE submissions (id INTEGER PRIMARY KEY, event_id INTEGER, storage_path TEXT, track TEXT, source_song_id INTEGER);
+        INSERT INTO events (id, is_current) VALUES (1, 1);
+      `);
+      mkdirSync(join(dir, "uploads"), { recursive: true });
+      const stored = join(dir, "uploads", "legacy.zip");
+      writeFileSync(stored, "legacy");
+      db.query("INSERT INTO submissions (id, event_id, storage_path, track, source_song_id) VALUES (1, 1, 'uploads/legacy.zip', 'normal', NULL)").run();
+      purgeLegacySubmissions(db);
+      expect(existsSync(stored)).toBe(false);
+      expect(db.query("SELECT COUNT(*) AS n FROM submissions").get()).toEqual({ n: 0 });
+      db.close();
+    } finally {
+      if (previous === undefined) delete process.env.DATA_DIR;
+      else process.env.DATA_DIR = previous;
+      resetSettingsCache();
+    }
   });
 });

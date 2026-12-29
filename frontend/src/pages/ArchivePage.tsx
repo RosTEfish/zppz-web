@@ -1,43 +1,28 @@
-import { type ComponentProps, memo, type ReactNode, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   Alert,
   Box,
   Button,
-  Card,
-  CardActionArea,
-  CardContent,
-  Checkbox,
   Chip,
-  Dialog,
-  DialogContent,
-  DialogTitle as MuiDialogTitle,
-  IconButton,
   Paper,
   Stack,
   ToggleButton,
   ToggleButtonGroup,
   Typography,
-  useMediaQuery,
-  useTheme,
 } from "@mui/material";
-import { Archive, CheckCheck, ClipboardList, Clock3, Download, Library, Users, X } from "lucide-react";
+import { Archive, CheckCheck, ClipboardList, Clock3, Download, Library, Users } from "lucide-react";
 import { useSnackbar } from "notistack";
 import { api, formatDuration, type ArchiveChartRead } from "../api/v1";
 import { queryKeys } from "../api/queryKeys";
-import { chartLevelAccent, getChartLevelSlot } from "../components/chartLevelStyle";
-import { ChartCardCover, CHART_CARD_COVER_ASPECT } from "../components/ChartCardCover";
-import { ChartPreviewStage } from "../components/ChartPreviewDialog";
+import { getChartLevelSlot } from "../components/chartLevelStyle";
+import { CHART_CARD_COVER_ASPECT } from "../components/ChartCardCover";
+import { ChartCardShell } from "../components/ChartCard";
+import { ChartDetailDialog } from "../components/ChartDetailDialog";
 import { DownloadPreparationDialog } from "../components/DownloadPreparationDialog";
 import { PageHeader, ResourceState, useApiResource } from "../components/PagePrimitives";
-import { useEventTheme } from "../contexts/EventThemeProvider";
-import { useDialogStageFitHeight } from "../hooks/useDialogStageFitHeight";
 
 const EMPTY_CHARTS: ArchiveChartRead[] = [];
 type GroupMode = "edition" | "submitter";
-
-function DialogTitle({ children, sx }: { children: ReactNode; sx?: ComponentProps<typeof MuiDialogTitle>["sx"] }) {
-  return <MuiDialogTitle component="div" sx={sx}>{children}</MuiDialogTitle>;
-}
 
 function submitterGroupKey(chart: ArchiveChartRead): string {
   if (chart.submitter_user_id != null) return `user:${chart.submitter_user_id}`;
@@ -63,69 +48,45 @@ const ArchiveChartCard = memo(function ArchiveChartCard({
   selectionDisabled: boolean;
   onOpen: (chart: ArchiveChartRead) => void;
 }) {
-  const { palette } = useEventTheme();
   const isJ = chart.lane === "j";
   const isExhibition = chart.lane === "exhibition" || chart.source_submission_type === "exhibition";
   const levelSlot = getChartLevelSlot(chart.source_level_slot);
-  const levelAccent = chartLevelAccent(levelSlot, palette);
   const coverUrl = chart.cover_thumb_path || chart.cover_path;
   const canSelect = chart.can_download !== false;
   return (
-    <Card
-      variant="outlined"
-      sx={{
-        position: "relative",
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        borderWidth: isJ ? 2 : 1,
-        borderColor: selected ? "primary.main" : isJ ? "secondary.main" : "divider",
-        outline: selected ? "2px solid" : "none",
-        outlineColor: "primary.main",
-        contentVisibility: "auto",
-        containIntrinsicSize: "520px",
-        opacity: selecting && !canSelect ? 0.55 : 1,
-      }}
+    <ChartCardShell
+      title={chart.title}
+      coverUrl={coverUrl}
+      selected={selected}
+      selecting={selecting}
+      selectionDisabled={selectionDisabled}
+      selectable={canSelect}
+      dimWhenUnselectable
+      containIntrinsicSize="520px"
+      dataLane={isJ ? "j" : "normal"}
+      levelSlot={levelSlot}
+      onOpen={() => onOpen(chart)}
+      onToggleSelection={() => onOpen(chart)}
     >
-      <CardActionArea
-        onClick={() => onOpen(chart)}
-        disabled={selecting && (!canSelect || selectionDisabled)}
-        sx={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "stretch" }}
-      >
-        <ChartCardCover src={coverUrl} fallbackTint={palette.tint} fallbackWash={palette.wash} />
-        <CardContent sx={{ width: "100%", flex: 1, display: "flex", flexDirection: "column", bgcolor: "background.paper", borderTop: levelAccent ? "3px solid" : undefined, borderColor: levelAccent }}>
-          <Typography variant="h3" noWrap title={chart.title}>{chart.title}</Typography>
-          <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, flexWrap: "wrap" }}>
-            <Chip size="small" label={chart.level} />
-            <Chip size="small" color={isJ ? "secondary" : isExhibition ? "info" : "default"} variant={isJ || isExhibition ? "filled" : "outlined"} label={isJ ? "J 谱" : isExhibition ? "场外" : "普通谱"} />
-            {showEdition ? <Chip size="small" variant="outlined" label={chart.event_name} /> : null}
-            {selecting && !canSelect ? <Chip size="small" color="warning" variant="outlined" label="无原始包" /> : null}
-          </Stack>
-          <Stack spacing={0.5} sx={{ mt: 1.25, minHeight: 48 }}>
-            <Typography variant="body2" color="text.secondary" noWrap title={chart.author}>
-              <Box component="span" sx={{ fontWeight: 700 }}>曲师</Box>　{chart.author}
-            </Typography>
-            <Typography variant="body2" color="text.secondary" noWrap title={submitterLabel(chart)}>
-              <Box component="span" sx={{ fontWeight: 700 }}>谱师</Box>　{submitterLabel(chart)}
-            </Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
-              <Clock3 size={13} aria-hidden="true" />
-              {formatDuration(chart.track_duration_seconds)}
-            </Typography>
-          </Stack>
-        </CardContent>
-      </CardActionArea>
-      {selecting ? (
-        <Checkbox
-          checked={selected}
-          disabled={selectionDisabled || !canSelect}
-          slotProps={{ input: { "aria-label": `选择 ${chart.title}` } }}
-          sx={{ position: "absolute", top: 6, right: 6, zIndex: 1, bgcolor: "rgba(255,255,255,.9)", "&:hover": { bgcolor: "white" } }}
-          onClick={(event) => event.stopPropagation()}
-          onChange={() => onOpen(chart)}
-        />
-      ) : null}
-    </Card>
+      <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, flexWrap: "wrap" }}>
+        <Chip size="small" label={chart.level} />
+        <Chip size="small" color={isJ ? "secondary" : isExhibition ? "info" : "default"} variant={isJ || isExhibition ? "filled" : "outlined"} label={isJ ? "J 谱" : isExhibition ? "场外" : "普通谱"} />
+        {showEdition ? <Chip size="small" variant="outlined" label={chart.event_name} /> : null}
+        {selecting && !canSelect ? <Chip size="small" color="warning" variant="outlined" label="无原始包" /> : null}
+      </Stack>
+      <Stack spacing={0.5} sx={{ mt: 1.25, minHeight: 48 }}>
+        <Typography variant="body2" color="text.secondary" noWrap title={chart.author}>
+          <Box component="span" sx={{ fontWeight: 700 }}>曲师</Box>　{chart.author}
+        </Typography>
+        <Typography variant="body2" color="text.secondary" noWrap title={submitterLabel(chart)}>
+          <Box component="span" sx={{ fontWeight: 700 }}>谱师</Box>　{submitterLabel(chart)}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
+          <Clock3 size={13} aria-hidden="true" />
+          {formatDuration(chart.track_duration_seconds)}
+        </Typography>
+      </Stack>
+    </ChartCardShell>
   );
 });
 
@@ -136,12 +97,8 @@ function ArchiveDetailDialog({
   chart: ArchiveChartRead | null;
   onClose: () => void;
 }) {
-  const [previewActive, setPreviewActive] = useState(false);
   const [error, setError] = useState("");
   const [downloading, setDownloading] = useState(false);
-  const theme = useTheme();
-  const mobile = useMediaQuery(theme.breakpoints.down("sm"));
-  const { contentRef, fitHeight } = useDialogStageFitHeight(Boolean(chart));
 
   if (!chart) return null;
 
@@ -158,60 +115,42 @@ function ArchiveDetailDialog({
   }
 
   return (
-    <Dialog
-      open
-      onClose={() => { setPreviewActive(false); onClose(); }}
-      fullWidth
-      maxWidth="lg"
-      fullScreen={mobile}
-      slotProps={{ paper: { sx: { overflow: "hidden", maxHeight: { sm: "calc(100dvh - 32px)" } } } }}
-    >
-      <DialogTitle sx={{ px: { xs: 2, sm: 3 }, py: 1.75, borderBottom: 1, borderColor: "divider" }}>
-        <Stack direction="row" spacing={2} sx={{ justifyContent: "space-between", alignItems: "center" }}>
-          <Box sx={{ minWidth: 0 }}>
-            <Typography variant="overline" color="primary.main" sx={{ fontWeight: 800, letterSpacing: ".12em" }}>往届谱面</Typography>
-            <Typography variant="h2" noWrap title={chart.title}>{chart.title}</Typography>
-          </Box>
-          <IconButton aria-label="关闭谱面详情" onClick={() => { setPreviewActive(false); onClose(); }}><X size={20} /></IconButton>
-        </Stack>
-      </DialogTitle>
-      <DialogContent ref={contentRef} sx={{ p: { xs: 0, sm: 3 }, bgcolor: "background.default" }}>
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) 300px" }, gap: { xs: 0, sm: 3 }, alignItems: "start" }}>
-          <ChartPreviewStage
-            active={previewActive}
-            source="archive"
-            sourceId={chart.id}
-            title={chart.title}
-            coverUrl={chart.cover_path}
-            levelLabel={chart.level}
-            canPreview={chart.can_preview !== false}
-            fitHeight={previewActive ? null : fitHeight}
-            onActivate={() => setPreviewActive(true)}
-            onDownload={download}
-          />
-          <Stack spacing={1.5} sx={{ p: { xs: 2, sm: 0 } }}>
-            <Paper variant="outlined" sx={{ p: 1.5 }}>
-              <Stack spacing={0.75}>
-                <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>届次</Box>　{chart.event_name}</Typography>
-                <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>曲师</Box>　{chart.author}</Typography>
-                <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>谱师</Box>　{submitterLabel(chart)}</Typography>
-                <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>难度</Box>　{chart.level}</Typography>
-              </Stack>
-            </Paper>
-            {error ? <Alert severity="error">{error}</Alert> : null}
-            <Button
-              variant="contained"
-              startIcon={<Download size={17} />}
-              disabled={!chart.can_download || downloading}
-              onClick={() => void download()}
-            >
-              {downloading ? "准备下载…" : "下载原始包"}
-            </Button>
-            {!chart.can_download ? <Typography variant="caption" color="text.secondary">该谱面暂无可用原始包</Typography> : null}
-          </Stack>
-        </Box>
-      </DialogContent>
-    </Dialog>
+    <ChartDetailDialog
+      overline="往届谱面"
+      title={chart.title}
+      coverUrl={chart.cover_path}
+      previewSource="archive"
+      sourceId={chart.id}
+      levelLabel={chart.level}
+      canPreview={chart.can_preview !== false}
+      onDownload={download}
+      onClose={onClose}
+      sideWidth={300}
+      sideSpacing={1.5}
+      sideSx={{ p: { xs: 2, sm: 0 } }}
+      side={(
+        <>
+          <Paper variant="outlined" sx={{ p: 1.5 }}>
+            <Stack spacing={0.75}>
+              <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>届次</Box>　{chart.event_name}</Typography>
+              <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>曲师</Box>　{chart.author}</Typography>
+              <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>谱师</Box>　{submitterLabel(chart)}</Typography>
+              <Typography variant="body2"><Box component="span" sx={{ fontWeight: 700 }}>难度</Box>　{chart.level}</Typography>
+            </Stack>
+          </Paper>
+          {error ? <Alert severity="error">{error}</Alert> : null}
+          <Button
+            variant="contained"
+            startIcon={<Download size={17} />}
+            disabled={!chart.can_download || downloading}
+            onClick={() => void download()}
+          >
+            {downloading ? "准备下载…" : "下载原始包"}
+          </Button>
+          {!chart.can_download ? <Typography variant="caption" color="text.secondary">该谱面暂无可用原始包</Typography> : null}
+        </>
+      )}
+    />
   );
 }
 

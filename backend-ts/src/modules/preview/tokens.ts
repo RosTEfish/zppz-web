@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { canonicalJson } from "../../core/canonicalJson.ts";
 import { getSettings } from "../../core/config.ts";
 
 function b64url(data: Buffer): string {
@@ -6,14 +7,10 @@ function b64url(data: Buffer): string {
 }
 
 export function signPreviewToken(key: string, mime: string, expiresAt: Date): string {
-  const payload = Buffer.from(JSON.stringify({ exp: Math.floor(expiresAt.getTime() / 1000), key, mime }), "utf8");
-  // Python json.dumps(..., separators=(",", ":"), sort_keys=True)
-  const sorted = Buffer.from(
-    JSON.stringify({ exp: Math.floor(expiresAt.getTime() / 1000), key, mime }, Object.keys({ exp: 1, key: 1, mime: 1 }).sort()),
+  const encoded = Buffer.from(
+    canonicalJson({ exp: Math.floor(expiresAt.getTime() / 1000), key, mime }),
     "utf8",
-  );
-  void payload;
-  const encoded = Buffer.from(sorted.toString("utf8")).toString("base64url");
+  ).toString("base64url");
   const signature = createHmac("sha256", getSettings().secretKey).update(encoded).digest();
   return `${encoded}.${b64url(signature)}`;
 }

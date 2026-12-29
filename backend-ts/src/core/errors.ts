@@ -11,15 +11,11 @@ export class ApiError extends Error {
   }
 }
 
-export type ValidationIssue = {
-  type: string;
-  loc: Array<string | number>;
-  msg: string;
-  input: unknown;
-};
+/** Error items only keep `msg`, which is what the frontend displays. */
+export type ValidationIssue = { msg: string };
 
-export function missingField(key: string, input: unknown): ValidationIssue {
-  return { type: "missing", loc: ["body", key], msg: "Field required", input };
+export function missingField(_key: string, _input?: unknown): ValidationIssue {
+  return { msg: "Field required" };
 }
 
 export function validationError(messages: string[] | ValidationIssue[]): ApiError {
@@ -28,12 +24,7 @@ export function validationError(messages: string[] | ValidationIssue[]): ApiErro
   }
   return new ApiError(
     422,
-    (messages as string[]).map((msg) => ({
-      type: "value_error",
-      loc: ["body"],
-      msg,
-      input: null,
-    })),
+    (messages as string[]).map((msg) => ({ msg })),
   );
 }
 

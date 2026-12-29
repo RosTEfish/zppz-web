@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import type { Database } from "bun:sqlite";
-import { getSettings, repoRoot } from "../core/config.ts";
+import { ensureDataDirs, getSettings, repoRoot } from "../core/config.ts";
 import { hashPassword } from "../core/password.ts";
-import { USER_IDENTITIES } from "../core/roles.ts";
 import { ensureRoles, setUserRoles } from "../core/session.ts";
+import { createEventWithDefaults } from "../modules/events/defaults.ts";
+import { syncPermissionsFile } from "../modules/admin/permissions.ts";
 import { utcNowSqlite } from "../core/time.ts";
 import { transaction } from "./client.ts";
 import { migrate } from "./migrate.ts";
@@ -25,22 +26,7 @@ export async function seedDefaults(db: Database): Promise<void> {
     const roles = ensureRoles(db);
     const current = db.query("SELECT id FROM events WHERE is_current = 1").get() as { id: number } | null;
     const now = utcNowSqlite();
-    if (!current) {
-      db.query("INSERT INTO events (name, slug, is_current, created_at, updated_at) VALUES (?, ?, 1, ?, ?)").run(
-        "这谱谱这 #5",
-        "zppz-current",
-        now,
-        now,
-      );
-      const event = db.query("SELECT id FROM events WHERE slug = ?").get("zppz-current") as { id: number };
-      db.query(
-        `INSERT INTO event_settings (
-          event_id, participant_song_limit, audience_song_limit, draw_songs_per_participant,
-          true_love_vote_limit_below_14, true_love_vote_limit_at_least_14, funny_vote_limit,
-          announcement_text, guess_chart_metadata_version, phase_mode, manual_phase, created_at, updated_at
-        ) VALUES (?, 5, 3, 1, 3, 3, 3, '', 1, 'auto', NULL, ?, ?)`,
-      ).run(event.id, now, now);
-    }
+    if (!current) createEventWithDefaults(db, { now });
     if (!findAdmin()) {
       if (!passwordHash) {
         console.warn("ADMIN_SEED_PASSWORD is not set; skipping default admin seeding.");
@@ -56,67 +42,8 @@ export async function seedDefaults(db: Database): Promise<void> {
   });
 }
 
-function syncPermissionsFile(db: Database, roles: Record<string, { id: number; name: string }>): void {
-  const settings = getSettings();
-  const path = resolve(settings.dataDir, "permissions.json");
-  if (!existsSync(path)) {
-    writeFileSync(
-      path,
-      JSON.stringify(
-        {
-          users: [
-            {
-              user_code: settings.adminSeedCode,
-              roles: ["admin", "pool_editor", "participant"],
-              identity: "participant",
-              display_name: "赛事管理员",
-              is_active: true,
-            },
-          ],
-        },
-        null,
-        2,
-      ),
-      "utf8",
-    );
-    return;
-  }
-  let payload: { users?: Array<Record<string, unknown>> };
-  try {
-    payload = JSON.parse(readFileSync(path, "utf8")) as typeof payload;
-  } catch (error) {
-    throw new Error(`permissions.json 格式错误: ${error instanceof Error ? error.message : error}`, { cause: error });
-  }
-  for (const row of payload.users ?? []) {
-    const userCode = String(row.user_code ?? "").trim();
-    if (!userCode) continue;
-    const user = db.query("SELECT id FROM users WHERE user_code = ?").get(userCode) as { id: number } | null;
-    if (!user) continue;
-    if (typeof row.identity === "string" && USER_IDENTITIES.has(row.identity)) {
-      db.query("UPDATE users SET identity = ?, updated_at = ? WHERE id = ?").run(row.identity, utcNowSqlite(), user.id);
-    }
-    if ("display_name" in row) {
-      db.query("UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?").run(String(row.display_name ?? ""), utcNowSqlite(), user.id);
-    }
-    if ("is_active" in row) {
-      db.query("UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?").run(row.is_active ? 1 : 0, utcNowSqlite(), user.id);
-    }
-    if (Array.isArray(row.roles)) {
-      const requested = new Set(row.roles.map(String).filter((name) => roles[name] && name !== "owner"));
-      const currentRoles = db
-        .query("SELECT roles.name FROM roles JOIN user_roles ON user_roles.role_id = roles.id WHERE user_roles.user_id = ?")
-        .all(user.id) as Array<{ name: string }>;
-      if (currentRoles.some((item) => item.name === "owner")) requested.add("owner");
-      setUserRoles(
-        db,
-        user.id,
-        [...requested].map((name) => roles[name]!.id),
-      );
-    }
-  }
-}
-
 export async function prepareDatabase(db: Database): Promise<void> {
+  ensureDataDirs();
   migrate(db);
   await seedDefaults(db);
   await seedBundledBanlist(db);

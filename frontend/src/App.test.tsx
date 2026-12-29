@@ -53,7 +53,6 @@ describe("Material application shell", () => {
     mockApi(async (path) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload());
       if (path.endsWith("/assets/backgrounds")) return json([]);
-      if (path.endsWith("/auth/me")) return json({ detail: "未登录" }, 401);
       if (path.endsWith("/events/current")) return json(eventPayload);
       if (path.endsWith("/guess-game/availability")) return json({ available: true });
       if (path.endsWith("/guess-game/designer-guesses")) return json({ can_guess: false, candidates: [], states: [{ chart_id: 7, guessed_user_id: null }, { chart_id: 8, guessed_user_id: null }] });
@@ -1074,7 +1073,6 @@ describe("Material application shell", () => {
     const updateBodies: Array<{ roles: string[] }> = [];
     mockApi(async (path, init) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload(eventPayload, admin));
-      if (path.endsWith("/auth/me")) return json({ user: admin });
       if (path.endsWith("/events/current")) return json(eventPayload);
       if (path.endsWith("/admin/users") && (init?.method || "GET") === "GET") return json([member]);
       if (path.endsWith("/admin/users/2") && init?.method === "PUT") {
@@ -1128,7 +1126,6 @@ describe("Material application shell", () => {
     };
     mockApi(async (path) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload(eventPayload, admin));
-      if (path.endsWith("/auth/me")) return json({ user: admin });
       if (path.endsWith("/events/current")) return json(eventPayload);
       if (path.endsWith("/admin/users")) return json([member]);
       return json({ detail: "not found" }, 404);
@@ -1154,7 +1151,6 @@ describe("Material application shell", () => {
     };
     mockApi(async (path) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload(eventPayload, owner));
-      if (path.endsWith("/auth/me")) return json({ user: owner });
       if (path.endsWith("/events/current")) return json(eventPayload);
       if (path.endsWith("/admin/users")) return json([owner]);
       return json({ detail: "not found" }, 404);
@@ -1195,7 +1191,6 @@ describe("Material application shell", () => {
     const resetBodies: Array<{ user_id: number; new_password: string }> = [];
     mockApi(async (path, init) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload(eventPayload, admin));
-      if (path.endsWith("/auth/me")) return json({ user: admin });
       if (path.endsWith("/events/current")) return json(eventPayload);
       if (path.endsWith("/admin/users") && (init?.method || "GET") === "GET") return json([member]);
       if (path.endsWith("/admin/users/reset-password") && init?.method === "POST") {
@@ -1261,7 +1256,6 @@ describe("Material application shell", () => {
     };
     mockApi(async (path) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload(eventPayload, admin));
-      if (path.endsWith("/auth/me")) return json({ user: admin });
       if (path.endsWith("/events/current")) return json(eventPayload);
       if (path.endsWith("/admin/users")) return json([owner, peerAdmin]);
       return json({ detail: "not found" }, 404);

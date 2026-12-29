@@ -2,7 +2,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Database } from "bun:sqlite";
-import JSZip from "jszip";
+import { readZipEntries } from "./zip.ts";
 import { utcNowSqlite } from "../src/core/time.ts";
 import { getRow } from "../src/db/client.ts";
 import { checkPreviewAssets, ensurePreviewBundle } from "../src/modules/preview/service.ts";
@@ -151,11 +151,11 @@ describe("downloads", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("set-cookie")).toContain(`zppz_download_${token}`);
     const bytes = Buffer.from(await response.arrayBuffer());
-    const zip = await JSZip.loadAsync(bytes);
-    const names = Object.keys(zip.files);
+    const zip = await readZipEntries(bytes);
+    const names = [...zip.keys()];
     expect(names).toHaveLength(2);
-    expect(Buffer.from(await zip.file(names[0]!)!.async("uint8array")).equals(legacy.payload)).toBe(true);
-    const report = await zip.file("_下载报告.txt")!.async("string");
+    expect(Buffer.from(zip.get(names[0]!)!).equals(legacy.payload)).toBe(true);
+    const report = zip.get("_下载报告.txt")!.toString("utf8");
     expect(report).toContain("已去重");
     expect(report).toContain("9999");
     const metadata = (await (await call(app, "GET", `/api/v1/guess-game/charts/download-metadata?ids=${ids.join(",")}`)).json()) as { file_size: number };
@@ -203,8 +203,8 @@ describe("downloads", () => {
 
     const original = await call(app, "GET", `/api/v1/submissions/${row.id}/download`, { cookie });
     expect(original.status).toBe(200);
-    const zip = await JSZip.loadAsync(await original.arrayBuffer());
-    expect(Object.keys(zip.files).sort()).toEqual(["folder/bg.png", "folder/maidata.txt", "folder/pv.mp4", "folder/track.mp3"]);
+    const zip = await readZipEntries(new Uint8Array(await original.arrayBuffer()));
+    expect([...zip.keys()].sort()).toEqual(["folder/bg.png", "folder/maidata.txt", "folder/pv.mp4", "folder/track.mp3"]);
   });
 
   test("a running server accepts uploads, sends chart ZIPs with their length and streams batches", async () => {
@@ -229,7 +229,7 @@ describe("downloads", () => {
       expect(Buffer.from(await partial.arrayBuffer()).toString("latin1")).toBe("PK\u0003\u0004");
       const admin = await loginAdmin(app);
       const batch = await fetch(`${base}/api/v1/admin/submissions/download.zip?ids=${row.id}`, { headers: { cookie: admin } });
-      expect(Object.keys((await JSZip.loadAsync(await batch.arrayBuffer())).files)).toHaveLength(1);
+      expect((await readZipEntries(new Uint8Array(await batch.arrayBuffer()))).size).toBe(1);
     } finally {
       await app.stop(true);
     }

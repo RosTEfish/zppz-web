@@ -18,7 +18,7 @@ over handwritten copies of those strings.
 - Password dispatch: `$bcrypt-sha256$` compatibility only, ordinary `$2a$`/`$2b$`/`$2y$` bcrypt via `Bun.password.verify`, Argon2id via `Bun.password`, legacy upgrade on login
 - Session cookie `zppz_session` is written through Elysia's cookie jar: name, session value, lifetime, `HttpOnly`, `Path=/`, `SameSite=lax`, and `Secure` when configured. Logout clears the cookie with `Max-Age=0`. Request parsing still accepts the same cookie and the Bearer fallback.
 - Download confirmation cookies are also written through Elysia's cookie jar: `zppz_download_<token>=1`, `Max-Age=300`, `Path=/`, `SameSite=lax`, and `Secure` when configured.
-- Wrong methods on known paths return HTTP 405 with `{"detail":"Method Not Allowed"}` and Starlette's `Allow` header. `/assets/*` allows `GET, HEAD`.
+- Wrong methods on known paths return HTTP 405 with `{"detail":"Method Not Allowed"}` and an `Allow` header. `/assets/*` allows `GET, HEAD`.
 - Admin reset follows Python's deletion order with foreign keys left on, clears contest data, and returns the Python reset payload plus the logout cookie.
 - Auth register/login/logout/me/profile/change-password and in-memory rate limits
 - `/health`, apex redirect hook, SPA fallback, static cache headers
@@ -38,21 +38,21 @@ over handwritten copies of those strings.
 - Local and R2 object storage adapters, signed preview tokens, and chart and batch ZIP downloads written from disk through `@zip.js/zip.js`
 - Song-pool CSV import/export uses ExcelJS and matches Python `csv.DictReader` / `csv.writer`, including quoted commas, BOM, and CRLF
 - maidata normalization, including Python's `utf-8-sig`, `utf-8`, `shift_jis`, and `gbk` decode order and the same accepted Shift_JIS and GBK byte sequences, audio duration via `music-metadata`, and MP3 acceptance via `jamp3` frame and Xing/Info checks that follow mutagen's sync rules, 7z/zip/rar extraction through the official `7z` CLI
-- JSON API responses, including 422 errors, use `Content-Type: application/json`, matching Starlette. Static asset Content-Type values are unchanged.
+- JSON API responses, including 422 errors, use `Content-Type: application/json`. Static asset Content-Type values are unchanged.
 - OpenAPI path membership comes from the Elysia route inventory. Operation schemas, including request bodies, query parameters, and response models, come from the FastAPI contest catalog so `frontend/src/api/generated.ts` stays the same as main. `/api/v1/openapi.json` serves the FastAPI catalog itself, matching Python's URL, while `/openapi.json` falls through to the frontend like Python does; the Bun export CLI keeps `frontend check:api` independent of Python.
-- FastAPI-style 422 payloads for missing JSON fields, query bounds, and invalid JSON. Invalid JSON `loc` includes the decode offset, and missing body/form inputs report `input: null` like FastAPI.
-- Unauthenticated requests without a body to `POST /api/v1/submissions`, `POST /api/v1/admin/reset`, and `PUT /api/v1/auth/me` check the session in Elysia's `transform` hook before body validation, returning 401 like Python. Authenticated callers still get FastAPI-style 422 payloads.
+- 422 validation payloads keep the `{ detail: [{ msg }] }` shape the frontend reads. Invalid JSON returns a 422 `detail` message; Python-only `type`/`loc`/`input`/`ctx` fields and the CPython offset parser were removed.
+- Protected routes use Elysia `transform` guards to check authentication and roles before path/query/body validation, so unauthenticated callers get 401 and under-privileged callers get 403 before validation. Authenticated validation failures return 422 `{ detail: [{ msg }] }`.
 - `GET` and `HEAD` for the `/assets/` directory return 404 `{"detail":"Not Found"}` like Starlette StaticFiles; only regular files under the assets root are served.
 - Public guess-chart lists and details include `can_preview` (computed from preview availability and `source_submission_id`; `false` when previews are disabled), and admin guess-chart payloads include `can_preview` and `love_vote_bucket_auto`.
-- Admin submission `limit`/`offset` use the same FastAPI bounds and 422 messages
-- Unknown `/api/...` GET paths return HTTP 200 with `{"detail":"Not found"}`, matching the current Python process. Other methods on those paths return 405.
+- Admin submission `limit`/`offset` use the same bounds and 422 messages
+- Unknown `/api/...` GET paths return HTTP 404 with `{"detail":"Not found"}`. Other methods on unknown paths return 405.
 - User `roles` arrays follow `roles.id`, matching SQLAlchemy's relationship order
 - New submissions default `review_status` to `approved`
-- gzip level 5 for JSON responses of at least 512 bytes when the client sends `Accept-Encoding: gzip`
+- gzip for JSON responses of at least 512 bytes when the client sends `Accept-Encoding: gzip`
 - Docker Compose API/workers/frontend build on Bun; Compose stays on SQLite
 - Frontend install, `check:api`, lint, unit tests, build, precompress, and Playwright smoke succeed under Bun 1.5.0
 - Playwright smoke boots the Bun API through `scripts/e2e_server.sh`
-- Frontend static assets use the same `Content-Type` values as the current Starlette responses, including charset spacing and `.wasm` / `.json` / `.ico`.
+- Frontend static assets use the expected `Content-Type` values, including `.wasm` / `.json` / `.ico`.
 - The deploy workflow passes the `BACKEND_RUNTIME` Actions variable (`python` or `bun`, default `python`) to `scripts/deploy_remote.sh`. In Bun mode the script installs the pinned Bun with a checksum, installs `backend-ts` dependencies from the lockfile, writes Bun web and worker units, and checks the Bun worker processes. When the deployment installs or replaces a Bun release, a failure restores both units. Otherwise Python deployments run the same privileged commands and write the same units as before Bun support; `tests/deploy.test.ts` compares them.
 - The server and the worker supervisor stop cleanly on SIGTERM. Running requests get up to 10 s and workers up to 25 s.
 - `domain_events` keeps the newest 2,000 rows. The submission worker prunes it every minute; Python prunes it from open event streams.
@@ -79,7 +79,7 @@ Matched checks:
 - `/health`, `/api/v1/events/current`, `/api/v1/bootstrap`
 - Unknown `/api/v1/does-not-exist` status, body, and `Content-Type: application/json`
 - Damaged `track.mp3` uploads return HTTP 422 with `track.mp3 音频损坏或无法解析`. A valid CBR fixture stores `track_duration_seconds` `7.340408163265306`.
-- Invalid JSON 422 body, including `loc: ["body", 1]`
+- Invalid JSON 422 `detail` message
 - Admin pagination `limit=0` 422 body
 - Song create, song pool (`submitter`), and admin CSV export bytes
 - Deprecated multipart upload status and `file_name` / `track` / `review_status`
@@ -128,27 +128,26 @@ talks to R2.
 - Webhook fingerprints, signatures and cover URLs equal the ones Python creates, so switching runtimes does not announce charts again. Callback checks are stricter than Python: carrier-grade NAT addresses (`100.64.0.0/10`) are refused too.
 - Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
 - Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
-- FastAPI resolves auth dependencies before validating path/query/body parameters. The three routes fixed above match, but other protected routes without an explicit Elysia `transform` auth check still validate an invalid path or query parameter before the handler's 401/403 (for example `/api/v1/submissions/abc/download` returns 422 on Bun and 401 on Python when unauthenticated).
+- Protected routes use `transform` auth/role guards so 401/403 win over path, query, and body validation.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
 - OpenAPI path membership comes from the Elysia routes. The exported operation schemas are the FastAPI catalog, not TypeBox declarations on each handler. Declaring every response model on Elysia would duplicate that catalog and is unnecessary while `generated.ts` matches main.
 - Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, upload intents, the submission worker, the global draw, Stage2 swaps, zip/7z/rar safety checks, previews and downloads against a fake R2 store, server startup, remaining-route smoke, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
 - Webhook publication snapshots the first stored guess cover. Charts without a stored cover still publish `cover: null`.
 
-Cosmetic differences that no longer need matching work include Elysia cookie serialization (`Max-Age`/`Path` before `HttpOnly`, `SameSite=Lax`, unquoted logout value, epoch logout `Expires`), Vary token order, Starlette ETag formatting, omitted `server: uvicorn`, JSZip inner version fields, gzip compressed length, and Starlette adding `Accept-Encoding` to `Vary` for eligible uncompressed bodies.
+Cosmetic differences are intentionally not maintained: Python cookie attribute order, Vary token order, Starlette ETag formatting, Content-Disposition quoting details, multi-range `multipart/byteranges` layout, gzip level/threshold tuning, Python zip timestamps and external attributes, CMYK Pillow color matching, and FastAPI 422 `type`/`loc`/`input`/`ctx` fields were removed. The framework/library implementation is used instead.
 
 ## Handwritten pieces Elysia does not replace
 
 - `$bcrypt-sha256$` password verification stays custom. `Bun.password` does not verify Passlib's bcrypt-sha256 hashes. Ordinary bcrypt is verified with `Bun.password` only after that prefix check.
 - Session cookie reads stay in `extractToken` so the Bearer fallback remains available when the cookie is absent. Cookie writes use Elysia's cookie jar.
-- A parent `.env` is still read when the process starts from `backend-ts` and the working directory has no `.env`. Bun loads only the working-directory file.
-- CORS and the apex redirect stay in `onRequest`. `@elysiajs/cors` 1.4.3 can set origins, credentials, methods, and `maxAge`, but its preflight handler always returns 204 with an empty body, adds allow-methods and allow-headers on simple responses, answers a disallowed preflight with 204, and answers OPTIONS without Origin with 204. Starlette returns 200 `OK`, omits those simple-response CORS method headers, returns 400 `Disallowed CORS origin`, lets OPTIONS without Origin fall through to 405, sends the preflight `Vary` list, and adds `Access-Control-Allow-Credentials: true` on every response that carries an Origin, including a disallowed origin. The plugin cannot express that contract, so CORS stays configured in `onRequest` to match Starlette.
+- A parent `.env` is loaded with `process.loadEnvFile` when the process starts from `backend-ts` and the working directory has no `.env`. Bun loads only the working-directory file.
+- CORS, the apex redirect, and gzip stay small `onRequest`/`onAfterHandle` hooks because the app needs configured origins with credentials, streaming passthrough, and a gzip pass-through cache header; the preflight uses standard 204/403 responses.
 - Static file serving stays custom so cache headers, gzip skipping, and the SPA fallback match the current frontend hosting behavior. `@elysiajs/static` is not used.
-- Response gzip stays custom so JSON bodies of at least 512 bytes use level 5, matching the current Python responses.
 - Comma-separated download `ids` stay in `parseCsvIds`. That query format is contest-specific, not a TypeBox scalar.
 - Raw upload `PUT` bodies are streamed to disk after the intent is validated. The size check against the declared intent is business logic.
 - Business checks after schema validation stay in the handlers: identity enums, confirmation phrases, banlist workbook rules, upload size mismatch, and phase gates.
-- FastAPI-style 422 conversion stays custom because Elysia's validation error shape is not the array the frontend reads.
-- Python `casefold`, SQLite timestamp text, the SQL migration runner, auth rate limits, and the SSE protocol stay custom because they preserve existing behavior.
+- Validation error conversion stays small and emits `{ detail: [{ msg }] }`, the shape the frontend reads.
+- Python `casefold`, SQLite timestamp text, the SQL migration runner, shared sliding-window rate limits, and the SSE protocol stay custom because they preserve existing behavior.
 
 ## Behavior notes
 
@@ -159,12 +158,11 @@ Cosmetic differences that no longer need matching work include Elysia cookie ser
 - Song create and update treat omitted `song_type` as `"A"`, matching FastAPI `SongCreate`.
 - Stored SQLite timestamps keep their microsecond text when read back. New `created_at` and session-expiry writes use Bun `Temporal` microseconds, matching Python's six-digit text.
 - Deprecated multipart routes stay in the OpenAPI export because main's FastAPI document already includes them.
-- Chart ZIPs store already-compressed media and deflate text. Directory entries stay out of download archives, matching Python `zipfile`. Download archives also use local ZIP timestamps. Written members use Unix mode `0644`. Public `maidata.txt` is written the way Python `ZipFile.writestr` does, so its external attribute is `25165824`. JSZip writes those timestamps from UTC getters, so the builder passes a Date whose UTC fields are the local wall time.
-- Guess single downloads return the public package and archive single downloads return the original nested package. Batch inner names use `{id}_{title}_{level}_{自选|非自选}_{file}`. Download metadata includes `file_name`, `file_size`, and `files: []`. Guess and archive batch metadata `download_url` values encode commas as `%2C`, matching Python `urlencode`. Locally extracted submission metadata reports the generated original ZIP size, matching `chart_zip_size`.
-- Submission and other `FileResponse` downloads use Starlette's Content-Disposition: `attachment; filename="chart.zip"` for ASCII names, and `filename*=utf-8''...` when the name is not ASCII. Banlist downloads use the same guessed media types as Starlette, including `text/csv; charset=utf-8` for CSV. Batch ZIP downloads keep Python's streaming `filename` plus `filename*` form and ignore `Range`, matching `StreamingResponse`. File responses also send `accept-ranges`, `last-modified`, and `etag`, honor a single or multi byte range, and return Starlette's 400 and 416 range errors. The ETag is MD5 of `str(st_mtime) + "-" + str(st_size)`, including Python's float string for the nanosecond mtime. FastAPI GET routes do not accept HEAD, so those download URLs return 405 with `Allow` set from the first matching route.
-- CORS follows Starlette on ordinary responses as well: every response gets `Vary: Origin`, including error responses from `onError` and when another `Vary` value such as `Cookie` or `Accept-Encoding` is already present. Gzip adds `Accept-Encoding` before CORS appends `Origin`, so a gzipped SPA response is `Accept-Encoding, Origin`. A preflight with an allowed Origin and a disallowed method still returns `Disallowed CORS method` and `Access-Control-Allow-Origin` for that Origin.
-- A missing frontend asset such as `/assets/does-not-exist.js` returns HTTP 404 with `{"detail":"Not Found"}`, matching Starlette StaticFiles.
-- Outer batch archives follow zipstream: stored members, a data descriptor, the UTF-8 flag only when the member name is not ASCII, and no Info-ZIP Unicode Path extra field. The in-memory `_下载报告.txt` entry uses zipstream's `writestr` external attribute `25165824`.
+- Chart ZIPs use `@zip.js/zip.js` (the `jszip` dependency and test-only ZIP builder were removed). Stored media and deflated `maidata.txt` keep member order; metadata attributes are library defaults.
+- Guess single downloads return the public package and archive single downloads return the original nested package. Batch inner names use `{id}_{title}_{level}_{自选|非自选}_{file}`. Download metadata includes `file_name`, `file_size`, and `files: []`. Locally extracted submission metadata reports the generated original ZIP size.
+- File downloads set `Content-Disposition` with an ASCII fallback and `filename*`, guessed `Content-Type`, `accept-ranges`, `last-modified`, and a strong stable `etag`. Single byte ranges stream the request range without buffering the whole file and support 400/416 errors; multiple ranges are served as the full 200 response. Batch ZIPs are streaming responses and ignore `Range`.
+- Ordinary and error responses with a configured Origin send CORS allow headers and `Vary: Origin`; disallowed origins receive no allow headers. Allowed preflights return 204, disallowed preflights return 403.
+- A missing frontend asset such as `/assets/does-not-exist.js` returns HTTP 404 with `{"detail":"Not Found"}`.
 - Preview manifest requests create a `processing` bundle and finish in the background. With `PREVIEW_ENABLED=false`, the first response is `processing` / `预览素材准备中`, then `failed` / `预览素材生成失败，请重新生成`. The stored `error_code` is `preview_build_failed`.
 - Preview `source_version` is the first 16 hex characters of SHA-256 over the stored chart path. The frontend uses that value only as a preview reload key. Two servers produce the same version for the same stored path; independently stored charts can differ because the paths differ.
 - `server: uvicorn` is omitted. It identifies the Python process and is unused by the same-origin SPA and uncached nginx `/api/` proxy.

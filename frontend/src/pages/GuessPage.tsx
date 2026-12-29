@@ -1,48 +1,24 @@
-import { type ComponentProps, memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Box, Button, Card, CardActionArea, CardContent, Checkbox, Chip, Dialog, DialogContent, DialogTitle as MuiDialogTitle, Divider, FormControl, IconButton, InputLabel, MenuItem, Paper, Select, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography, useMediaQuery, useTheme } from "@mui/material";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { Alert, Box, Button, Chip, Divider, FormControl, InputLabel, MenuItem, Paper, Select, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography } from "@mui/material";
 import { useSnackbar } from "notistack";
-import { CheckCheck, ClipboardList, Clock3, Download, Eye, Heart, MessageSquare, Music2, SlidersHorizontal, Sparkles, Vote, X } from "lucide-react";
+import { CheckCheck, ClipboardList, Clock3, Download, Eye, Heart, MessageSquare, Music2, SlidersHorizontal, Sparkles, Vote } from "lucide-react";
 import { api, displayPersonName, formatDuration, formatTime, type DesignerGuessOverview, type GuessChartRead, type GuessCommentRead, type LoveVoteQuotaRead } from "../api/v1";
-import { ChartCardCover, CHART_CARD_COVER_ASPECT } from "../components/ChartCardCover";
-import { ChartPreviewStage } from "../components/ChartPreviewDialog";
-import { chartLevelAccent, getChartLevelSlot } from "../components/chartLevelStyle";
+import { CHART_CARD_COVER_ASPECT } from "../components/ChartCardCover";
+import { ChartCardShell } from "../components/ChartCard";
+import { ChartDetailDialog } from "../components/ChartDetailDialog";
+import { getChartLevelSlot } from "../components/chartLevelStyle";
 import { DownloadPreparationDialog } from "../components/DownloadPreparationDialog";
 import { PageHeader, ResourceState, useApiResource } from "../components/PagePrimitives";
 import { queryKeys } from "../api/queryKeys";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfig } from "../contexts/ConfigContext";
-import { useEventTheme } from "../contexts/EventThemeProvider";
-import { useDialogStageFitHeight } from "../hooks/useDialogStageFitHeight";
+import { compareChartLevels, chartGroupIdentity } from "../utils/chart";
 
 
 const EMPTY_GUESS_CHARTS: GuessChartRead[] = [];
 const EMPTY_DESIGNER_CANDIDATES: DesignerGuessOverview["candidates"] = [];
-function DialogTitle({ children, sx }: { children: ReactNode; sx?: ComponentProps<typeof MuiDialogTitle>["sx"] }) { return <MuiDialogTitle component="div" sx={sx}>{children}</MuiDialogTitle>; }
 type GuessLaneFilter = "all" | "normal" | "j" | "exhibition";
 type GuessSelfFilter = "all" | "self" | "other";
-
-function compareChartLevels(first: string, second: string): number {
-  const pattern = /^(\d+(?:\.\d+)?)(\+?)$/;
-  const firstMatch = pattern.exec(first.trim());
-  const secondMatch = pattern.exec(second.trim());
-  if (firstMatch && secondMatch) {
-    const numericDifference = Number(firstMatch[1]) - Number(secondMatch[1]);
-    if (numericDifference) return numericDifference;
-    return Number(Boolean(firstMatch[2])) - Number(Boolean(secondMatch[2]));
-  }
-  return first.localeCompare(second, "zh-CN", { numeric: true });
-}
-
-function chartGroupIdentity(chart: GuessChartRead): string {
-  // Prefer the server-provided submission-scoped group. Never fall back to
-  // guess_group_key (title||author): same-name charts by different people must
-  // keep independent designer-guess / vote UI state.
-  if (chart.designer_guess_group) return chart.designer_guess_group;
-  if (chart.source_submission_id != null) {
-    return `submission:${chart.source_submission_type}:${chart.source_submission_id}`;
-  }
-  return `chart:${chart.id}`;
-}
 
 function GuessFilterPanel({ levels, level, lane, selfSelected, disabled, onLevelChange, onLaneChange, onSelfChange, onReset }: { levels: string[]; level: string; lane: GuessLaneFilter; selfSelected: GuessSelfFilter; disabled: boolean; onLevelChange: (value: string) => void; onLaneChange: (value: GuessLaneFilter) => void; onSelfChange: (value: GuessSelfFilter) => void; onReset: () => void }) {
   const hasFilter = level !== "all" || lane !== "all" || selfSelected !== "all";
@@ -114,38 +90,43 @@ const DesignerGuessSelect = memo(function DesignerGuessSelect({
 });
 
 const GuessChartCard = memo(function GuessChartCard({ chart, selecting, selected, selectionDisabled, candidates, candidateLabels, canGuess, guessedUserId, guessBusy, onOpen, onGuess }: { chart: GuessChartRead; selecting: boolean; selected: boolean; selectionDisabled: boolean; candidates: DesignerGuessOverview["candidates"]; candidateLabels: ReadonlyMap<number, string>; canGuess: boolean; guessedUserId?: number | null; guessBusy: boolean; onOpen: (chart: GuessChartRead) => void; onGuess: (chart: GuessChartRead, userId: number | null) => void }) {
-  const { palette } = useEventTheme();
   const isJ = chart.lane === "j";
   const isExhibition = chart.lane === "exhibition" || chart.source_submission_type === "exhibition";
   const levelSlot = getChartLevelSlot(chart.source_level_slot);
-  const levelAccent = chartLevelAccent(levelSlot, palette);
   const chartCanGuess = canGuess && !isExhibition && chart.can_author_guess !== false;
   const emptyLabel = chartCanGuess ? (candidates.length ? "未选择" : "暂无谱师候选") : isExhibition ? "该类型不参与作者竞猜" : "当前不可竞猜";
   const coverUrl = chart.cover_thumb_path || chart.cover_path;
+  const footer = !isExhibition ? (
+    <Box sx={{ p: 1.5, borderTop: 1, borderColor: "divider", bgcolor: "background.paper" }}>
+      <DesignerGuessSelect
+        ariaLabel={`谱师猜测 ${chart.title}`}
+        guessedUserId={guessedUserId}
+        emptyLabel={emptyLabel}
+        candidates={candidates}
+        candidateLabels={candidateLabels}
+        disabled={selecting || guessBusy || !chartCanGuess || !candidates.length}
+        onGuess={(userId) => onGuess(chart, userId)}
+      />
+    </Box>
+  ) : undefined;
   return (
-    <Card variant="outlined" data-lane={isJ ? "j" : "normal"} data-level-slot={levelSlot ? `lv_${levelSlot}` : undefined} sx={{ position: "relative", height: "100%", display: "flex", flexDirection: "column", borderWidth: isJ ? 2 : 1, borderColor: selected ? "primary.main" : isJ ? "secondary.main" : "divider", outline: selected ? "2px solid" : "none", outlineColor: "primary.main", contentVisibility: "auto", containIntrinsicSize: "560px" }}>
-      <CardActionArea onClick={() => onOpen(chart)} sx={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "stretch" }}>
-        <ChartCardCover src={coverUrl} fallbackTint={palette.tint} fallbackWash={palette.wash} />
-        <CardContent sx={{ width: "100%", flex: 1, display: "flex", flexDirection: "column", bgcolor: "background.paper", borderTop: levelAccent ? "3px solid" : undefined, borderColor: levelAccent }}>
-          <Typography variant="h3" noWrap title={chart.title}>{chart.title}</Typography>
-          <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, flexWrap: "wrap" }}><Chip size="small" label={chart.level} /><Chip size="small" color={isJ ? "secondary" : isExhibition ? "info" : "default"} variant={isJ || isExhibition ? "filled" : "outlined"} label={isJ ? "J 谱" : isExhibition ? "场外" : "普通谱"} /><Chip size="small" color={chart.is_self_selected ? "warning" : "default"} variant={chart.is_self_selected ? "filled" : "outlined"} label={chart.is_self_selected ? "自选" : "非自选"} /></Stack>
-          <Stack spacing={0.5} sx={{ mt: 1.25, minHeight: 62 }}><Typography variant="body2" color="text.secondary" noWrap title={chart.author}><Box component="span" sx={{ fontWeight: 700 }}>曲师</Box>　{chart.author}</Typography><Typography variant="body2" color="text.secondary" noWrap title={chart.designer || "请填写做谱人"}><Box component="span" sx={{ fontWeight: 700 }}>谱师</Box>　{chart.designer || "请填写做谱人"}</Typography><Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}><Typography variant="caption" color="text.secondary" aria-label={`音频时长 ${formatDuration(chart.track_duration_seconds)}`} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}><Clock3 size={13} aria-hidden="true" />{formatDuration(chart.track_duration_seconds)}</Typography>{chart.is_long_track || (chart.track_duration_seconds ?? 0) > 240 ? <Chip size="small" color="warning" variant="outlined" label="Long Track" aria-label="Long Track，音频超过 4 分钟" /> : null}</Stack></Stack>
-          <Stack direction="row" spacing={2} sx={{ mt: "auto", pt: 1.5 }}><Typography variant="caption">查看 {chart.plays}</Typography></Stack>
-        </CardContent>
-      </CardActionArea>
-      {!isExhibition ? <Box sx={{ p: 1.5, borderTop: 1, borderColor: "divider", bgcolor: "background.paper" }}>
-        <DesignerGuessSelect
-          ariaLabel={`谱师猜测 ${chart.title}`}
-          guessedUserId={guessedUserId}
-          emptyLabel={emptyLabel}
-          candidates={candidates}
-          candidateLabels={candidateLabels}
-          disabled={selecting || guessBusy || !chartCanGuess || !candidates.length}
-          onGuess={(userId) => onGuess(chart, userId)}
-        />
-      </Box> : null}
-      {selecting ? <Checkbox checked={selected} disabled={selectionDisabled} slotProps={{ input: { "aria-label": `选择 ${chart.title}` } }} sx={{ position: "absolute", top: 6, right: 6, bgcolor: "rgba(255,255,255,.9)", "&:hover": { bgcolor: "white" } }} onChange={() => onOpen(chart)} /> : null}
-    </Card>
+    <ChartCardShell
+      title={chart.title}
+      coverUrl={coverUrl}
+      selected={selected}
+      selecting={selecting}
+      selectionDisabled={selectionDisabled}
+      containIntrinsicSize="560px"
+      dataLane={isJ ? "j" : "normal"}
+      levelSlot={levelSlot}
+      footer={footer}
+      onOpen={() => onOpen(chart)}
+      onToggleSelection={() => onOpen(chart)}
+    >
+      <Stack direction="row" spacing={0.75} useFlexGap sx={{ mt: 1, flexWrap: "wrap" }}><Chip size="small" label={chart.level} /><Chip size="small" color={isJ ? "secondary" : isExhibition ? "info" : "default"} variant={isJ || isExhibition ? "filled" : "outlined"} label={isJ ? "J 谱" : isExhibition ? "场外" : "普通谱"} /><Chip size="small" color={chart.is_self_selected ? "warning" : "default"} variant={chart.is_self_selected ? "filled" : "outlined"} label={chart.is_self_selected ? "自选" : "非自选"} /></Stack>
+      <Stack spacing={0.5} sx={{ mt: 1.25, minHeight: 62 }}><Typography variant="body2" color="text.secondary" noWrap title={chart.author}><Box component="span" sx={{ fontWeight: 700 }}>曲师</Box>　{chart.author}</Typography><Typography variant="body2" color="text.secondary" noWrap title={chart.designer || "请填写做谱人"}><Box component="span" sx={{ fontWeight: 700 }}>谱师</Box>　{chart.designer || "请填写做谱人"}</Typography><Stack direction="row" spacing={0.75} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}><Typography variant="caption" color="text.secondary" aria-label={`音频时长 ${formatDuration(chart.track_duration_seconds)}`} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}><Clock3 size={13} aria-hidden="true" />{formatDuration(chart.track_duration_seconds)}</Typography>{chart.is_long_track || (chart.track_duration_seconds ?? 0) > 240 ? <Chip size="small" color="warning" variant="outlined" label="Long Track" aria-label="Long Track，音频超过 4 分钟" /> : null}</Stack></Stack>
+      <Stack direction="row" spacing={2} sx={{ mt: "auto", pt: 1.5 }}><Typography variant="caption">查看 {chart.plays}</Typography></Stack>
+    </ChartCardShell>
   );
 });
 
@@ -247,18 +228,13 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
   const [comments, setComments] = useState<GuessCommentRead[]>([]);
   const [comment, setComment] = useState("");
   const [error, setError] = useState("");
-  const [previewActive, setPreviewActive] = useState(false);
   const { isLoggedIn } = useAuth();
-  const theme = useTheme();
-  const mobile = useMediaQuery(theme.breakpoints.down("sm"));
-  const { contentRef, fitHeight } = useDialogStageFitHeight(Boolean(chart));
 
   useEffect(() => {
     if (!chart) return;
     setComments([]);
     setComment("");
     setError("");
-    setPreviewActive(false);
     void api.comments(chart.id).then(setComments).catch((err) => setError(err instanceof Error ? err.message : "加载失败"));
   }, [chart?.id]);
 
@@ -270,11 +246,6 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
   const emptyLabel = canGuess ? (candidates.length ? "未选择" : "暂无谱师候选") : "当前不可竞猜";
   const loveSelected = chart.my_votes.includes("love");
   const loveQuotaExhausted = !loveSelected && voteQuota !== null && voteQuota[chart.love_vote_bucket]?.remaining <= 0;
-
-  function closeDetail() {
-    setPreviewActive(false);
-    onClose();
-  }
 
   async function download() {
     try {
@@ -304,143 +275,111 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
   }
 
   return (
-    <Dialog
-      open
-      onClose={closeDetail}
-      fullWidth
-      maxWidth="lg"
-      fullScreen={mobile}
-      slotProps={{ paper: { sx: { overflow: "hidden", maxHeight: { sm: "calc(100dvh - 32px)" } } } }}
-    >
-      <DialogTitle sx={{ px: { xs: 2, sm: 3 }, py: 1.75, borderBottom: 1, borderColor: "divider" }}>
-        <Stack direction="row" spacing={2} sx={{ justifyContent: "space-between", alignItems: "center" }}>
-          <Box sx={{ minWidth: 0 }}>
-            <Typography variant="overline" color="primary.main" sx={{ fontWeight: 800, letterSpacing: ".12em" }}>谱面详情</Typography>
-            <Typography variant="h2" noWrap title={chart.title}>{chart.title}</Typography>
-          </Box>
-          <IconButton aria-label="关闭谱面详情" onClick={closeDetail}><X size={20} /></IconButton>
-        </Stack>
-      </DialogTitle>
-      <DialogContent ref={contentRef} sx={{ p: { xs: 0, sm: 3 }, bgcolor: "background.default" }}>
-        <Box
-          sx={{
-            display: "grid",
-            gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) 320px" },
-            gap: { xs: 0, sm: 3 },
-            alignItems: "start",
-          }}
-        >
-          <ChartPreviewStage
-            active={previewActive}
-            source="guess"
-            sourceId={chart.id}
-            title={chart.title}
-            coverUrl={chart.cover_path}
-            levelLabel={chart.level}
-            canPreview={chart.can_preview !== false}
-            fitHeight={previewActive ? null : fitHeight}
-            onActivate={() => setPreviewActive(true)}
-            onDownload={download}
-          />
-
-          <Stack
-            spacing={2}
-            sx={{
-              p: { xs: 2, sm: 0 },
-              position: { md: "sticky" },
-              top: { md: 0 },
-            }}
-          >
-            <Box>
-              <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap", mb: 1.5 }}>
-                <Chip label={chart.level} color="primary" />
-                <Chip
-                  color={isJ ? "secondary" : isExhibition ? "info" : "default"}
-                  variant={isJ || isExhibition ? "filled" : "outlined"}
-                  label={isJ ? "J 谱" : isExhibition ? "场外" : "普通谱"}
-                />
-                <Chip
-                  color={chart.is_self_selected ? "warning" : "default"}
-                  variant={chart.is_self_selected ? "filled" : "outlined"}
-                  label={chart.is_self_selected ? "自选" : "非自选"}
-                />
-              </Stack>
-              <Typography variant="h2" sx={{ overflowWrap: "anywhere" }}>{chart.title}</Typography>
-              <Stack spacing={0.5} sx={{ mt: 1.5 }}>
-                <Typography variant="body2" color="text.secondary"><Box component="span" sx={{ fontWeight: 750, color: "text.primary" }}>曲师</Box>　{chart.author}</Typography>
-                <Typography variant="body2" color="text.secondary"><Box component="span" sx={{ fontWeight: 750, color: "text.primary" }}>谱师</Box>　{chart.designer || "请填写做谱人"}</Typography>
-              </Stack>
-              <Stack direction="row" spacing={1.5} useFlexGap sx={{ mt: 1.5, alignItems: "center", flexWrap: "wrap" }}>
-                <Typography variant="caption" color="text.secondary">查看 {chart.plays} 次</Typography>
-                <Typography variant="caption" color="text.secondary" aria-label={`音频时长 ${formatDuration(chart.track_duration_seconds)}`} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
-                  <Clock3 size={13} aria-hidden="true" />{formatDuration(chart.track_duration_seconds)}
-                </Typography>
-                {chart.is_long_track || (chart.track_duration_seconds ?? 0) > 240 ? <Chip size="small" color="warning" variant="outlined" label="Long Track" aria-label="Long Track，音频超过 4 分钟" /> : null}
-              </Stack>
-            </Box>
-
-            <Stack spacing={1}>
-              <Button
-                variant={previewActive ? "outlined" : "contained"}
-                startIcon={<Eye size={17} />}
-                disabled={chart.can_preview === false}
-                onClick={() => setPreviewActive((current) => !current)}
-              >
-                {previewActive ? "退出预览并释放播放器" : "开始在线预览"}
-              </Button>
-              <Button variant="outlined" startIcon={<Download size={17} />} disabled={chart.can_download === false} onClick={() => void download().catch(() => {})}>下载投稿</Button>
+    <ChartDetailDialog
+      overline="谱面详情"
+      title={chart.title}
+      coverUrl={chart.cover_path}
+      previewSource="guess"
+      sourceId={chart.id}
+      levelLabel={chart.level}
+      canPreview={chart.can_preview !== false}
+      onDownload={download}
+      onClose={onClose}
+      sideWidth={320}
+      sideSpacing={2}
+      sideSx={{ p: { xs: 2, sm: 0 }, position: { md: "sticky" }, top: { md: 0 } }}
+      side={({ previewActive, setPreviewActive }) => (
+        <>
+          <Box>
+            <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: "wrap", mb: 1.5 }}>
+              <Chip label={chart.level} color="primary" />
+              <Chip
+                color={isJ ? "secondary" : isExhibition ? "info" : "default"}
+                variant={isJ || isExhibition ? "filled" : "outlined"}
+                label={isJ ? "J 谱" : isExhibition ? "场外" : "普通谱"}
+              />
+              <Chip
+                color={chart.is_self_selected ? "warning" : "default"}
+                variant={chart.is_self_selected ? "filled" : "outlined"}
+                label={chart.is_self_selected ? "自选" : "非自选"}
+              />
             </Stack>
+            <Typography variant="h2" sx={{ overflowWrap: "anywhere" }}>{chart.title}</Typography>
+            <Stack spacing={0.5} sx={{ mt: 1.5 }}>
+              <Typography variant="body2" color="text.secondary"><Box component="span" sx={{ fontWeight: 750, color: "text.primary" }}>曲师</Box>　{chart.author}</Typography>
+              <Typography variant="body2" color="text.secondary"><Box component="span" sx={{ fontWeight: 750, color: "text.primary" }}>谱师</Box>　{chart.designer || "请填写做谱人"}</Typography>
+            </Stack>
+            <Stack direction="row" spacing={1.5} useFlexGap sx={{ mt: 1.5, alignItems: "center", flexWrap: "wrap" }}>
+              <Typography variant="caption" color="text.secondary">查看 {chart.plays} 次</Typography>
+              <Typography variant="caption" color="text.secondary" aria-label={`音频时长 ${formatDuration(chart.track_duration_seconds)}`} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
+                <Clock3 size={13} aria-hidden="true" />{formatDuration(chart.track_duration_seconds)}
+              </Typography>
+              {chart.is_long_track || (chart.track_duration_seconds ?? 0) > 240 ? <Chip size="small" color="warning" variant="outlined" label="Long Track" aria-label="Long Track，音频超过 4 分钟" /> : null}
+            </Stack>
+          </Box>
 
-            {!isExhibition ? (
-              <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "background.paper" }}>
-                <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>为这张谱面投票</Typography>
-                <Stack direction="row" spacing={1}>
-                  <Button
-                    fullWidth
-                    variant={loveSelected ? "contained" : "outlined"}
-                    color="error"
-                    startIcon={<Heart size={16} />}
-                    disabled={!isLoggedIn || !canVote || chart.can_vote === false || loveQuotaExhausted}
-                    aria-label="真爱票"
-                    onClick={() => void toggleVote("love").catch((err) => setError(err.message))}
-                  >
-                    真爱票
-                  </Button>
-                  <Button
-                    fullWidth
-                    variant={chart.my_votes.includes("funny") ? "contained" : "outlined"}
-                    color="secondary"
-                    startIcon={<Sparkles size={16} />}
-                    disabled={!isLoggedIn || !canVote || chart.can_vote === false}
-                    aria-label="欢乐票"
-                    onClick={() => void toggleVote("funny").catch((err) => setError(err.message))}
-                  >
-                    欢乐票
-                  </Button>
-                </Stack>
-              </Paper>
-            ) : null}
-
-            {!isExhibition ? (
-              <FormControl size="small" disabled={guessBusy || !canGuess || !candidates.length || chart.can_author_guess === false}>
-                <InputLabel shrink>谱师猜测</InputLabel>
-                <Select
-                  label="谱师猜测"
-                  displayEmpty
-                  value={guessedUserId ?? ""}
-                  inputProps={{ "aria-label": `谱师猜测 ${chart.title}` }}
-                  renderValue={(value) => value ? candidateLabels.get(Number(value)) || "-" : <em>{emptyLabel}</em>}
-                  onChange={(event) => onGuess(chart, event.target.value ? Number(event.target.value) : null)}
-                >
-                  <MenuItem value=""><em>未选择</em></MenuItem>
-                  {candidates.map((item) => <MenuItem key={item.user_id} value={item.user_id}>{item.display_id}</MenuItem>)}
-                </Select>
-              </FormControl>
-            ) : null}
-            {error ? <Alert severity="error" aria-live="polite">{error}</Alert> : null}
+          <Stack spacing={1}>
+            <Button
+              variant={previewActive ? "outlined" : "contained"}
+              startIcon={<Eye size={17} />}
+              disabled={chart.can_preview === false}
+              onClick={() => setPreviewActive((current) => !current)}
+            >
+              {previewActive ? "退出预览并释放播放器" : "开始在线预览"}
+            </Button>
+            <Button variant="outlined" startIcon={<Download size={17} />} disabled={chart.can_download === false} onClick={() => void download().catch(() => {})}>下载投稿</Button>
           </Stack>
-        </Box>
 
+          {!isExhibition ? (
+            <Paper variant="outlined" sx={{ p: 1.5, bgcolor: "background.paper" }}>
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>为这张谱面投票</Typography>
+              <Stack direction="row" spacing={1}>
+                <Button
+                  fullWidth
+                  variant={loveSelected ? "contained" : "outlined"}
+                  color="error"
+                  startIcon={<Heart size={16} />}
+                  disabled={!isLoggedIn || !canVote || chart.can_vote === false || loveQuotaExhausted}
+                  aria-label="真爱票"
+                  onClick={() => void toggleVote("love").catch((err) => setError(err.message))}
+                >
+                  真爱票
+                </Button>
+                <Button
+                  fullWidth
+                  variant={chart.my_votes.includes("funny") ? "contained" : "outlined"}
+                  color="secondary"
+                  startIcon={<Sparkles size={16} />}
+                  disabled={!isLoggedIn || !canVote || chart.can_vote === false}
+                  aria-label="欢乐票"
+                  onClick={() => void toggleVote("funny").catch((err) => setError(err.message))}
+                >
+                  欢乐票
+                </Button>
+              </Stack>
+            </Paper>
+          ) : null}
+
+          {!isExhibition ? (
+            <FormControl size="small" disabled={guessBusy || !canGuess || !candidates.length || chart.can_author_guess === false}>
+              <InputLabel shrink>谱师猜测</InputLabel>
+              <Select
+                label="谱师猜测"
+                displayEmpty
+                value={guessedUserId ?? ""}
+                inputProps={{ "aria-label": `谱师猜测 ${chart.title}` }}
+                renderValue={(value) => value ? candidateLabels.get(Number(value)) || "-" : <em>{emptyLabel}</em>}
+                onChange={(event) => onGuess(chart, event.target.value ? Number(event.target.value) : null)}
+              >
+                <MenuItem value=""><em>未选择</em></MenuItem>
+                {candidates.map((item) => <MenuItem key={item.user_id} value={item.user_id}>{item.display_id}</MenuItem>)}
+              </Select>
+            </FormControl>
+          ) : null}
+          {error ? <Alert severity="error" aria-live="polite">{error}</Alert> : null}
+        </>
+      )}
+      below={(
         <Box sx={{ px: { xs: 2, sm: 0 }, pb: { xs: 4, sm: 1 } }}>
           <Divider sx={{ my: { xs: 2, sm: 3 } }} />
           <Stack direction="row" spacing={1} sx={{ alignItems: "baseline", justifyContent: "space-between", mb: 1.5 }}>
@@ -466,7 +405,7 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
             )) : <Typography variant="body2" color="text.secondary">还没有评论。</Typography>}
           </Stack>
         </Box>
-      </DialogContent>
-    </Dialog>
+      )}
+    />
   );
 }

@@ -1,13 +1,16 @@
 import { Database } from "bun:sqlite";
-import { getSettings } from "../core/config.ts";
+import { ensureDataDirs, getSettings } from "../core/config.ts";
 
 let db: Database | null = null;
 
-export function openDatabase(path = getSettings().sqlitePath): Database {
-  const database = new Database(path, { create: true });
+export function openDatabase(path?: string): Database {
+  const settings = path === undefined ? getSettings() : null;
+  const target = path ?? settings!.sqlitePath;
+  if (settings && target !== ":memory:") ensureDataDirs(settings);
+  const database = new Database(target, { create: true });
   database.exec("PRAGMA foreign_keys=ON");
   database.exec("PRAGMA busy_timeout=5000");
-  if (path !== ":memory:") {
+  if (target !== ":memory:") {
     database.exec("PRAGMA journal_mode=WAL");
     database.exec("PRAGMA synchronous=NORMAL");
   }
