@@ -1,5 +1,6 @@
 import type { Server } from "bun";
 import { Elysia, t, ValidationError } from "elysia";
+import { requireCurrentSessionBeforeValidation, requireRolesBeforeValidation } from "./authGuard.ts";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, resolve, sep } from "node:path";
 import { getSettings, repoRoot, validatePreview, validateWebhooks } from "../core/config.ts";
@@ -494,7 +495,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
         db.query("DELETE FROM user_sessions WHERE user_id = ? AND id != ?").run(current.user.id, current.session.id);
       });
       return { message: "密码已更新" };
-    }, { body: t.Object({ old_password: t.String(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) })
+    }, { ...requireCurrentSessionBeforeValidation(), body: t.Object({ old_password: t.String(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) })
     .get("/api/v1/bootstrap", ({ request, set }) => {
       const db = getDb();
       const user = optionalUser(db, request);
@@ -560,6 +561,7 @@ export function createApp(options: { skipSchemaCheck?: boolean } = {}) {
       });
       return eventRead(db, eventId);
     }, {
+      ...requireRolesBeforeValidation("admin"),
       body: t.Object({
         name: t.String({ minLength: 1, maxLength: 200 }),
         participant_song_limit: t.Integer({ minimum: 0, maximum: 50 }),

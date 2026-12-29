@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { Elysia, t } from "elysia";
+import { requireIntegrationBeforeValidation, requireRolesBeforeValidation, requireUserBeforeValidation } from "./authGuard.ts";
 import { ApiError } from "../core/errors.ts";
 import { hashPassword } from "../core/password.ts";
 import { hasAdminAccess, hasRole, isOwner, publicUserPayload, SONG_POOL_IDENTITIES, USER_IDENTITIES, userPayload } from "../core/roles.ts";
@@ -45,7 +46,11 @@ import {
 import { currentEventId, eventRead, fileResponse, latestFile, requireRoles, serializeSong, serializeSubmission } from "./helpers.ts";
 import { chartCanPreview, chartVisible, guessBatchDownload, guessBatchMetadata, guessChartDownload, guessChartMetadata, loveBucket, serializeArchiveChart, serializeChart, serializePublicChart, submissionDownload } from "./remaining.ts";
 
-const idParam = t.Object({ id: t.Numeric() });
+const submissionIdParam = t.Object({ submission_id: t.Numeric() });
+const songIdParam = t.Object({ song_id: t.Numeric() });
+const importIdParam = t.Object({ import_id: t.Numeric() });
+const userIdParam = t.Object({ user_id: t.Numeric() });
+const signedTokenParam = t.Object({ signed_token: t.String() });
 const chartIdParam = t.Object({ chart_id: t.Numeric() });
 const intentParam = t.Object({ intent_id: t.String() });
 // t.UnionEnum would fill in its first value when the field is missing.
@@ -69,7 +74,7 @@ function chartCoverFile(chart: Row): string {
 
 export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .get("/api/v1/events", ({ request, query }) => eventStreamResponse(request, query.after == null ? null : Number(query.after)), {
-    query: t.Object({ after: t.Optional(t.Numeric()) }),
+    query: t.Object({ after: t.Optional(t.Numeric({ minimum: 0 })) }),
   })
   .get("/api/v1/assets/rule/download", () => {
     const file = latestFile("rules", new Set([".pdf"]));
@@ -139,6 +144,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return serializeSong(db, song);
     },
     {
+      ...requireUserBeforeValidation(),
       body: t.Object({
         song_name: t.String({ minLength: 1, maxLength: 200 }),
         artist: t.String({ minLength: 1, maxLength: 100 }),
@@ -149,13 +155,13 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     },
   )
   .put(
-    "/api/v1/song-pool/me/:id",
+    "/api/v1/song-pool/me/:song_id",
     ({ request, params, body }) => {
       const db = getDb();
       const user = requireUser(db, request);
       if (!SONG_POOL_IDENTITIES.has(user.identity)) throw new ApiError(403, "访客身份不参与曲池投曲");
       if (!can(getPhaseStatus(db), "song_pool_edit")) throw new ApiError(409, "当前阶段不能修改曲池");
-      const song = db.query("SELECT * FROM songs WHERE id = ? AND submitted_by_id = ?").get(Number(params.id), user.id) as Record<string, unknown> | null;
+      const song = db.query("SELECT * FROM songs WHERE id = ? AND submitted_by_id = ?").get(Number(params.song_id), user.id) as Record<string, unknown> | null;
       if (!song) throw new ApiError(404, "曲目不存在");
       const songName = body.song_name.trim();
       const artist = body.artist.trim();
@@ -173,7 +179,8 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return serializeSong(db, db.query("SELECT * FROM songs WHERE id = ?").get(song.id as number) as Record<string, unknown>);
     },
     {
-      params: idParam,
+      ...requireUserBeforeValidation(),
+      params: songIdParam,
       body: t.Object({
         song_name: t.String({ minLength: 1, maxLength: 200 }),
         artist: t.String({ minLength: 1, maxLength: 100 }),
@@ -184,12 +191,12 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     },
   )
   .delete(
-    "/api/v1/song-pool/me/:id",
+    "/api/v1/song-pool/me/:song_id",
     ({ request, params }) => {
       const db = getDb();
       const user = requireUser(db, request);
       if (!can(getPhaseStatus(db), "song_pool_edit")) throw new ApiError(409, "当前阶段不能删除曲池曲目");
-      const song = db.query("SELECT * FROM songs WHERE id = ? AND submitted_by_id = ?").get(Number(params.id), user.id) as Record<string, unknown> | null;
+      const song = db.query("SELECT * FROM songs WHERE id = ? AND submitted_by_id = ?").get(Number(params.song_id), user.id) as Record<string, unknown> | null;
       if (!song) throw new ApiError(404, "曲目不存在");
       transaction(db, () => {
         if (db.query("SELECT id FROM submissions WHERE source_song_id = ? LIMIT 1").get(song.id as number)) throw new ApiError(409, "该曲目已有投稿，不能删除");
@@ -197,7 +204,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       });
       return { message: "曲目已删除" };
     },
-    { params: idParam },
+    { ...requireUserBeforeValidation(), params: songIdParam },
   )
   .post("/api/v1/draw/me", () => {
     drawForUser();
@@ -242,7 +249,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       set.headers["cache-control"] = "private, max-age=15";
       return checkSong(db, body.title, body.artist);
     },
-    { body: t.Object({ title: t.String({ minLength: 1, maxLength: 200 }), artist: t.String({ minLength: 1, maxLength: 200 }) }) },
+    { ...requireUserBeforeValidation(), body: t.Object({ title: t.String({ minLength: 1, maxLength: 200 }), artist: t.String({ minLength: 1, maxLength: 200 }) }) },
   )
   .get(
     "/api/v1/banlist/search",
@@ -256,7 +263,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       set.headers["cache-control"] = "private, max-age=15";
       return searchBanEntries(db, title, artist);
     },
-    { query: t.Object({ title: t.Optional(t.String()), artist: t.Optional(t.String()) }) },
+    { ...requireUserBeforeValidation(), query: t.Object({ title: t.Optional(t.String({ maxLength: 200 })), artist: t.Optional(t.String({ maxLength: 200 })) }) },
   )
   .get("/api/v1/admin/banlist", ({ request }) => {
     const db = getDb();
@@ -280,27 +287,27 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         throw new ApiError(400, error instanceof Error ? error.message : String(error));
       }
     },
-    { body: t.Object({ file: t.File() }) },
+    { ...requireRolesBeforeValidation("admin"), body: t.Object({ file: t.File() }) },
   )
   .get(
-    "/api/v1/admin/banlist/:id/preview",
+    "/api/v1/admin/banlist/:import_id/preview",
     ({ request, params }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
-      const record = db.query("SELECT * FROM ban_imports WHERE id = ?").get(Number(params.id)) as Record<string, unknown> | null;
+      const record = db.query("SELECT * FROM ban_imports WHERE id = ?").get(Number(params.import_id)) as Record<string, unknown> | null;
       if (!record) throw new ApiError(404, "Ban 曲导入版本不存在");
       return serializePreview(db, record);
     },
-    { params: idParam },
+    { ...requireRolesBeforeValidation("admin"), params: importIdParam },
   )
   .post(
-    "/api/v1/admin/banlist/:id/publish",
+    "/api/v1/admin/banlist/:import_id/publish",
     ({ request, params }) => {
       const db = getDb();
       requireRoles(requireUser(db, request), ["admin"]);
-      return serializeImport(publishBanImport(db, Number(params.id)));
+      return serializeImport(publishBanImport(db, Number(params.import_id)));
     },
-    { params: idParam },
+    { ...requireRolesBeforeValidation("admin"), params: importIdParam },
   )
   .post(
     "/api/v1/admin/banlist/aliases",
@@ -316,7 +323,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       ).run(body.entry_id, body.title.trim(), body.artist.trim(), normalizeText(body.title), normalizeText(body.artist), user.id, now, now, now);
       return { message: "Ban 曲别名已确认", entry_id: body.entry_id };
     },
-    { body: t.Object({ entry_id: t.Integer(), title: t.String(), artist: t.String() }) },
+    { ...requireRolesBeforeValidation("admin"), body: t.Object({ entry_id: t.Integer(), title: t.String({ minLength: 1, maxLength: 200 }), artist: t.String({ minLength: 1, maxLength: 200 }) }) },
   )
   .get("/api/v1/guess-game/charts", ({ request, set }) => {
     const db = getDb();
@@ -426,7 +433,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       });
       return { id: row.id, content: row.content, user: publicUserPayload(user), created_at: formatNaiveJson(String(row.created_at)) };
     },
-    { params: chartIdParam, body: t.Object({ content: t.String({ minLength: 1, maxLength: 500 }) }) },
+    { ...requireUserBeforeValidation(), params: chartIdParam, body: t.Object({ content: t.String({ minLength: 1, maxLength: 500 }) }) },
   )
   .get(
     "/api/v1/guess-game/charts/:chart_id/preview-manifest",
@@ -441,16 +448,18 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   )
   .get("/api/v1/guess-game/charts/:chart_id/designer-guess", ({ request, params }) => authorGuessState(getDb(), optionalUser(getDb(), request), params.chart_id), { params: chartIdParam })
   .put("/api/v1/guess-game/charts/:chart_id/designer-guess", ({ request, params, body }) => saveAuthorGuess(request, params.chart_id, body.guessed_user_id), {
+    ...requireUserBeforeValidation(),
     params: chartIdParam,
     body: t.Object({ guessed_user_id: t.Integer() }),
   })
-  .delete("/api/v1/guess-game/charts/:chart_id/designer-guess", ({ request, params }) => saveAuthorGuess(request, params.chart_id, null), { params: chartIdParam })
+  .delete("/api/v1/guess-game/charts/:chart_id/designer-guess", ({ request, params }) => saveAuthorGuess(request, params.chart_id, null), { ...requireUserBeforeValidation(), params: chartIdParam })
   .get("/api/v1/guess-game/charts/:chart_id/author-guess", ({ request, params }) => authorGuessState(getDb(), optionalUser(getDb(), request), params.chart_id), { params: chartIdParam })
   .put("/api/v1/guess-game/charts/:chart_id/author-guess", ({ request, params, body }) => saveAuthorGuess(request, params.chart_id, body.guessed_user_id), {
+    ...requireUserBeforeValidation(),
     params: chartIdParam,
     body: t.Object({ guessed_user_id: t.Integer() }),
   })
-  .delete("/api/v1/guess-game/charts/:chart_id/author-guess", ({ request, params }) => saveAuthorGuess(request, params.chart_id, null), { params: chartIdParam })
+  .delete("/api/v1/guess-game/charts/:chart_id/author-guess", ({ request, params }) => saveAuthorGuess(request, params.chart_id, null), { ...requireUserBeforeValidation(), params: chartIdParam })
   .get(
     "/api/v1/guess-game/charts/:chart_id",
     ({ request, params, set }) => {
@@ -473,12 +482,12 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
   .post(
     "/api/v1/guess-game/vote",
     ({ request, body }) => voteChart(request, body, "POST"),
-    { body: t.Object({ chart_id: t.Integer(), vote_type: t.String() }) },
+    { ...requireUserBeforeValidation(), body: t.Object({ chart_id: t.Integer(), vote_type: t.String() }) },
   )
   .delete(
     "/api/v1/guess-game/vote",
     ({ request, body }) => voteChart(request, body, "DELETE"),
-    { body: t.Object({ chart_id: t.Integer(), vote_type: t.String() }) },
+    { ...requireUserBeforeValidation(), body: t.Object({ chart_id: t.Integer(), vote_type: t.String() }) },
   )
   .get("/api/v1/guess-game/designer-guesses", ({ request }) => designerGuessOverview(getDb(), optionalUser(getDb(), request)))
   .get("/api/v1/admin/guess-game/charts", ({ request }) => {
@@ -602,14 +611,14 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     },
   )
   .post(
-    "/api/v1/submissions/:id/replace",
+    "/api/v1/submissions/:submission_id/replace",
     async ({ request, params, body }) => {
       const db = getDb();
       const user = requireUser(db, request);
       requireParticipant(user);
       if (!can(getPhaseStatus(db), "submission")) throw new ApiError(409, "投稿尚未开放");
       const eventId = currentEventId(db);
-      const row = db.query("SELECT * FROM submissions WHERE id = ? AND user_id = ? AND event_id = ?").get(Number(params.id), user.id, eventId) as Record<string, unknown> | null;
+      const row = db.query("SELECT * FROM submissions WHERE id = ? AND user_id = ? AND event_id = ?").get(Number(params.submission_id), user.id, eventId) as Record<string, unknown> | null;
       if (!row) throw new ApiError(404, "投稿不存在");
       if (row.source_song_id == null) {
         if (row.track !== "exhibition") throw new ApiError(409, "非场外投稿缺少关联曲目");
@@ -630,7 +639,8 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return serializeSubmission(db, updated);
     },
     {
-      params: idParam,
+      ...requireUserBeforeValidation(),
+      params: submissionIdParam,
       body: t.Object({
         file: t.File(),
         track: t.Optional(t.String()),
@@ -645,12 +655,13 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return createParticipantIntent(db, requireUser(db, request), body);
     },
     {
+      ...requireUserBeforeValidation(),
       body: t.Object({
-        file_name: t.String({ minLength: 1, maxLength: 255 }),
-        file_size: t.Integer({ exclusiveMinimum: 0 }),
-        track: t.Optional(t.String()),
         song_id: t.Optional(t.Union([t.Integer(), t.Null()])),
         submission_id: t.Optional(t.Union([t.Integer(), t.Null()])),
+        track: t.Optional(t.String()),
+        file_name: t.String({ minLength: 1, maxLength: 255 }),
+        file_size: t.Integer({ exclusiveMinimum: 0 }),
         content_type: t.String({ minLength: 1, maxLength: 100 }),
         acknowledge_ban_warning: t.Optional(t.Boolean()),
       }),
@@ -663,7 +674,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       await writeLocalIntentContent(db, requireUser(db, request), params.intent_id, request);
       set.status = 204;
     },
-    { params: intentParam, parse: "none" },
+    { ...requireUserBeforeValidation(), params: intentParam, parse: "none" },
   )
   .post(
     "/api/v1/submissions/upload-intents/:intent_id/complete",
@@ -671,7 +682,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const db = getDb();
       return confirmIntent(db, requireUser(db, request), params.intent_id, false);
     },
-    { params: intentParam },
+    { ...requireUserBeforeValidation(), params: intentParam },
   )
   .get(
     "/api/v1/submissions/upload-intents/:intent_id/status",
@@ -679,7 +690,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const db = getDb();
       return intentStatus(db, requireUser(db, request), params.intent_id, false);
     },
-    { params: intentParam },
+    { ...requireUserBeforeValidation(), params: intentParam },
   )
   .delete(
     "/api/v1/submissions/upload-intents/:intent_id",
@@ -688,7 +699,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       await cancelIntent(db, requireUser(db, request), params.intent_id, false);
       set.status = 204;
     },
-    { params: intentParam },
+    { ...requireUserBeforeValidation(), params: intentParam },
   )
   .get("/api/v1/submissions/processing-jobs", ({ request }) => {
     const db = getDb();
@@ -704,45 +715,45 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       if (!job) throw new ApiError(404, "后台任务不存在");
       return serializeProcessingJob(db, await cancelProcessingJob(db, job.id));
     },
-    { params: jobParam },
+    { ...requireUserBeforeValidation(), params: jobParam },
   )
   .get(
-    "/api/v1/submissions/:id/download",
+    "/api/v1/submissions/:submission_id/download",
     async ({ request, params }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const row = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
+      const row = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.submission_id), currentEventId(db)) as Record<string, unknown> | null;
       if (!row || (Number(row.user_id) !== user.id && !hasAdminAccess(user) && !hasRole(user, "pool_editor"))) throw new ApiError(404, "投稿不存在");
       return submissionDownload(row);
     },
-    { params: idParam },
+    { ...requireUserBeforeValidation(), params: submissionIdParam },
   )
   .get(
-    "/api/v1/submissions/:id/preview-manifest",
+    "/api/v1/submissions/:submission_id/preview-manifest",
     async ({ request, params, set }) => {
       const db = getDb();
       const user = requireUser(db, request);
-      const submission = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.id), currentEventId(db)) as Record<string, unknown> | null;
+      const submission = db.query("SELECT * FROM submissions WHERE id = ? AND event_id = ?").get(Number(params.submission_id), currentEventId(db)) as Record<string, unknown> | null;
       if (!submission || (Number(submission.user_id) !== user.id && !hasAdminAccess(user) && !hasRole(user, "pool_editor"))) throw new ApiError(404, "投稿不存在");
       const bundle = preparePreviewManifest(db, { eventId: currentEventId(db), sourceType: "submission", sourceId: Number(submission.id), sourceStoragePath: String(submission.storage_path) });
       set.headers["cache-control"] = "private, no-store";
       return manifestPayload(db, bundle, requestOrigin(request));
     },
-    { params: idParam },
+    { ...requireUserBeforeValidation(), params: submissionIdParam },
   )
   .delete(
-    "/api/v1/submissions/:id",
+    "/api/v1/submissions/:submission_id",
     async ({ request, params }) => {
       const db = getDb();
       const user = requireUser(db, request);
       requireParticipant(user);
       requireSubmissionPhase(db);
-      const row = getRow(db, "SELECT * FROM submissions WHERE id = ? AND user_id = ? AND event_id = ?", Number(params.id), user.id, currentEventId(db));
+      const row = getRow(db, "SELECT * FROM submissions WHERE id = ? AND user_id = ? AND event_id = ?", Number(params.submission_id), user.id, currentEventId(db));
       if (!row) throw new ApiError(404, "投稿不存在");
       await deleteSubmissions(db, [row]);
       return { message: "投稿已删除" };
     },
-    { params: idParam },
+    { ...requireUserBeforeValidation(), params: submissionIdParam },
   )
   .get("/api/v1/swap/me", ({ request }) => mySwapPayload(getDb(), requireUser(getDb(), request)))
   .post(
@@ -752,7 +763,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const user = requireUser(db, request);
       return rollForUser(db, user, body.assignment_ids, body.mode);
     },
-    { body: t.Object({ assignment_ids: t.Array(t.Numeric(), { minItems: 1 }), mode: t.Optional(t.Union([t.Literal("return_and_draw"), t.Literal("return_only")])) }) },
+    { ...requireUserBeforeValidation(), body: t.Object({ assignment_ids: t.Array(t.Numeric(), { minItems: 1 }), mode: t.Optional(t.Union([t.Literal("return_and_draw"), t.Literal("return_only")])) }) },
   )
   .put("/api/v1/swap/me", () => gone())
   .delete("/api/v1/swap/me", () => gone())
@@ -775,14 +786,14 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       requireRoles(requireUser(getDb(), request), ["admin"]);
       gone();
     },
-    { params: t.Object({ request_id: t.Numeric() }) },
+    { ...requireRolesBeforeValidation("admin"), params: t.Object({ request_id: t.Numeric() }) },
   )
   .get(
-    "/api/v1/preview-assets/:token",
+    "/api/v1/preview-assets/:signed_token",
     ({ params }) => {
       if (getObjectStore().backend !== "local") throw new ApiError(404, "资源不存在");
       try {
-        const parsed = parseLocalAssetToken(params.token);
+        const parsed = parseLocalAssetToken(params.signed_token);
         const pathOnDisk = getObjectStore().pathFor(parsed.key);
         if (!existsSync(pathOnDisk)) throw new ApiError(404, "资源不存在");
         return fileResponse(pathOnDisk, { "cache-control": "private, max-age=60", "accept-ranges": "bytes" }, parsed.mime);
@@ -791,7 +802,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         throw new ApiError(404, "资源不存在");
       }
     },
-    { params: t.Object({ token: t.String() }) },
+    { params: signedTokenParam },
   )
   .get("/api/v1/admin/webhook-integrations", ({ request }) => {
     const db = getDb();
@@ -808,7 +819,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       set.status = 201;
       return { integration_id: created.integration.id, integration_token: created.token, webhook_secret: created.secret };
     },
-    { body: t.Object({ name: t.String({ minLength: 1, maxLength: 120 }) }) },
+    { ...requireRolesBeforeValidation("owner"), body: t.Object({ name: t.String({ minLength: 1, maxLength: 120 }) }) },
   )
   .post(
     "/api/v1/admin/webhook-integrations/:integration_id/rotate-credentials",
@@ -819,7 +830,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const rotated = rotateIntegration(db, integration);
       return { integration_id: integration.id, integration_token: rotated.token, webhook_secret: rotated.secret };
     },
-    { params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
   )
   .post(
     "/api/v1/admin/webhook-integrations/:integration_id/test",
@@ -830,7 +841,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       set.status = 202;
       return { event_id: createTestDelivery(db, integration).id, status: "queued" };
     },
-    { params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
   )
   .post(
     "/api/v1/admin/webhook-integrations/:integration_id/retry-failed",
@@ -841,7 +852,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       const retried = retryFailedDeliveries(db, integration);
       return { message: `Queued ${retried} failed deliveries`, retried };
     },
-    { params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
   )
   .delete(
     "/api/v1/admin/webhook-integrations/:integration_id",
@@ -851,7 +862,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       revokeIntegration(db, activeIntegration(db, params.integration_id));
       set.status = 204;
     },
-    { params: t.Object({ integration_id: t.String() }) },
+    { ...requireRolesBeforeValidation("owner"), params: t.Object({ integration_id: t.String() }) },
   )
   .put(
     "/api/v1/integrations/webhook-subscription",
@@ -860,6 +871,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return endpointPayload(await upsertEndpoint(db, integrationFromRequest(request, db), body.callback_url, body.events, body.schema_version ?? 1));
     },
     {
+      ...requireIntegrationBeforeValidation(),
       body: t.Object({
         callback_url: t.String({ minLength: 1, maxLength: 1000 }),
         events: t.Array(t.Union([t.Literal("chart.published"), t.Literal("chart.updated")]), { minItems: 1, maxItems: 2 }),
@@ -893,12 +905,12 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
     },
   )
   .put(
-    "/api/v1/admin/users/:id",
+    "/api/v1/admin/users/:user_id",
     ({ request, params, body }) => {
       const db = getDb();
       const actor = requireUser(db, request);
       requireRoles(actor, ["admin"]);
-      const user = loadUserWithRoles(db, Number(params.id));
+      const user = loadUserWithRoles(db, Number(params.user_id));
       if (!user) throw new ApiError(404, "用户不存在");
       const requestedRoles = new Set((Array.isArray(body.roles) ? body.roles : []).map(String));
       const targetIsOwner = isOwner(user);
@@ -931,12 +943,13 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return userPayload(loadUserWithRoles(db, user.id)!);
     },
     {
-      params: idParam,
+      ...requireRolesBeforeValidation("admin"),
+      params: userIdParam,
       body: t.Object({
+        identity: t.Union([t.Literal("participant"), t.Literal("audience"), t.Literal("guest")]),
         roles: t.Array(t.String()),
-        is_active: t.Optional(t.Boolean()),
-        identity: t.String(),
         display_name: t.Optional(t.String()),
+        is_active: t.Optional(t.Boolean()),
       }),
     },
   )
@@ -957,7 +970,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       });
       return { message: "密码已重置，该账号的登录会话已全部注销" };
     },
-    { body: t.Object({ user_id: t.Integer(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) },
+    { ...requireRolesBeforeValidation("admin"), body: t.Object({ user_id: t.Integer(), new_password: t.String({ minLength: 6, maxLength: 128 }) }) },
   )
   .post(
     "/api/v1/admin/events/rotate",
@@ -994,7 +1007,7 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
         purged_public_packages: purged,
       };
     },
-    { body: t.Object({ confirmation: t.String({ minLength: 1, maxLength: 100 }), name: t.String({ minLength: 1, maxLength: 200 }), slug: t.String({ minLength: 1, maxLength: 120 }) }) },
+    { ...requireRolesBeforeValidation("admin"), body: t.Object({ name: t.String({ minLength: 1, maxLength: 200 }), slug: t.String({ minLength: 1, maxLength: 120 }), confirmation: t.String({ minLength: 1, maxLength: 100 }) }) },
   )
   .put(
     "/api/v1/admin/event/phases",
@@ -1005,10 +1018,11 @@ export const remainingRoutes = new Elysia({ name: "remaining-routes" })
       return phaseSchedule(db);
     },
     {
+      ...requireRolesBeforeValidation("admin"),
       body: t.Object({
-        phases: t.Array(t.Object({ phase: phaseName, starts_at: t.String(), ends_at: t.String() })),
         phase_mode: t.Optional(t.Union([t.Literal("auto"), t.Literal("manual")])),
         manual_phase: t.Optional(t.Union([phaseName, t.Null()])),
+        phases: t.Array(t.Object({ phase: phaseName, starts_at: t.String(), ends_at: t.String() })),
       }),
     },
   )
