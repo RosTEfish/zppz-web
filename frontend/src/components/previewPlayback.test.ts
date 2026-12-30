@@ -126,9 +126,9 @@ describe("fetchCappedBlob", () => {
 });
 
 describe("previewVideoSkipMessage", () => {
-  it("names the 40 MB cap", () => {
-    expect(PREVIEW_VIDEO_MAX_BYTES).toBe(40 * 1024 * 1024);
-    expect(previewVideoSkipMessage()).toContain("40 MB");
+  it("names the 100 MB cap", () => {
+    expect(PREVIEW_VIDEO_MAX_BYTES).toBe(100 * 1024 * 1024);
+    expect(previewVideoSkipMessage()).toContain("100 MB");
     expect(previewVideoSkipMessage()).toContain("封面");
   });
 });

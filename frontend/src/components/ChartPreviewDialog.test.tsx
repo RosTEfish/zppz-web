@@ -473,7 +473,7 @@ describe("ChartPreviewStage", () => {
     expect(loadArg.video).toBeUndefined();
     expect(loadArg.audio).toEqual(expect.objectContaining({ size: 3 }));
     expect(videoPulls).toBeLessThanOrEqual(2);
-    expect(await screen.findByText(/预览视频超过 40 MB/)).toBeInTheDocument();
+    expect(await screen.findByText(/预览视频超过 100 MB/)).toBeInTheDocument();
   });
 
   it("passes an in-cap preview video through to the player", async () => {
@@ -520,6 +520,6 @@ describe("ChartPreviewStage", () => {
     await waitFor(() => expect(preview.load).toHaveBeenCalledTimes(1));
     const loadArg = vi.mocked(preview.load).mock.calls[0][0];
     expect(loadArg.video).toEqual(expect.objectContaining({ size: 4, type: "video/mp4" }));
-    expect(screen.queryByText(/预览视频超过 40 MB/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/预览视频超过 100 MB/)).not.toBeInTheDocument();
   });
 });
