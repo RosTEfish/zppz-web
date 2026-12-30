@@ -1,5 +1,5 @@
 /** Separate from the 512 MB archive-member limit. A preview tab should not blob a full MV. */
-export const PREVIEW_VIDEO_MAX_BYTES = 40 * 1024 * 1024;
+export const PREVIEW_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
 
 const PREVIEW_RESOLUTION_FULL = { width: 1080, height: 1080 } as const;
 const PREVIEW_RESOLUTION_SAVER = { width: 720, height: 720 } as const;
