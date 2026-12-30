@@ -77,9 +77,9 @@ sudo systemctl restart zppz-web
 
 ```bash
 cd frontend
-npm run lint
-npm test
-npm run build
+bun run lint
+bun run test
+bun run build
 ```
 
 后端在有 Python 的环境中执行：

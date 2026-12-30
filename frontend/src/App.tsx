@@ -1,5 +1,5 @@
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { AppBar, Box, Button, Chip, Container, CssBaseline, Divider, Drawer, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Stack, Toolbar, Typography, useMediaQuery, useTheme } from "@mui/material";
+import { Alert, AppBar, Box, Button, Chip, Container, CssBaseline, Divider, Drawer, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Stack, Toolbar, Typography, useMediaQuery, useTheme } from "@mui/material";
 import { ThemeProvider } from "@mui/material/styles";
 import { fontDisplay, theme as fallbackTheme } from "./theme";
 import { Archive, Gauge, Home, LogIn, LogOut, Menu as MenuIcon, Music2, Sparkles, Upload, Vote } from "lucide-react";
@@ -19,6 +19,7 @@ import beianIcon from "./assets/beian.png";
 import { announcementSignature, shouldShowAnnouncement } from "./components/announcementState";
 import { preloadAdminTab } from "./pages/admin/adminTabLoaders";
 import { identityLabel } from "./identity";
+import { scheduleIdleCallback } from "./hooks/useIdleCallback";
 
 const DRAWER_WIDTH = 280;
 
@@ -63,19 +64,12 @@ function DeferredInteractionProviders({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!onHome || homeArmed) return;
     let cancelled = false;
-    const enable = () => {
+    const cancel = scheduleIdleCallback(() => {
       if (!cancelled) setHomeArmed(true);
-    };
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-      cancelIdleCallback?: (handle: number) => void;
-    };
-    const idleId = idleWindow.requestIdleCallback?.(enable, { timeout: 3500 });
-    const timeoutId = idleId === undefined ? window.setTimeout(enable, 3500) : undefined;
+    }, { timeout: 3500 });
     return () => {
       cancelled = true;
-      if (idleId !== undefined) idleWindow.cancelIdleCallback?.(idleId);
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      cancel();
     };
   }, [homeArmed, onHome]);
 
@@ -167,7 +161,7 @@ function AppShell() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const location = useLocation();
   const { user, isLoggedIn, isAdmin, isPoolEditor, logout } = useAuth();
-  const { event, phases, guessGameAvailable, loading: configLoading } = useConfig();
+  const { event, phases, guessGameAvailable, loading: configLoading, error: configError, retry: retryConfig } = useConfig();
   const { palette } = useEventTheme();
   const navigate = useNavigate();
   const authLayout = location.pathname === "/login";
@@ -190,19 +184,12 @@ function AppShell() {
   useEffect(() => {
     if (!event || !announcement || !showAnnouncement || !homepageReady) return;
     let cancelled = false;
-    const openWhenIdle = () => {
+    const cancel = scheduleIdleCallback(() => {
       if (!cancelled) openAnnouncement();
-    };
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-      cancelIdleCallback?: (handle: number) => void;
-    };
-    const idleId = idleWindow.requestIdleCallback?.(openWhenIdle, { timeout: 1800 });
-    const timeoutId = idleId === undefined ? window.setTimeout(openWhenIdle, 1800) : undefined;
+    }, { timeout: 1800 });
     return () => {
       cancelled = true;
-      if (idleId !== undefined) idleWindow.cancelIdleCallback?.(idleId);
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      cancel();
     };
   }, [announcement, event, homepageReady, openAnnouncement, showAnnouncement]);
 
@@ -488,6 +475,15 @@ function AppShell() {
           flexDirection: "column",
         }}
       >
+        {configError ? (
+          <Alert
+            severity="error"
+            action={<Button color="inherit" size="small" onClick={() => void retryConfig()}>重试</Button>}
+            sx={{ mx: { xs: 2, md: 3 }, mb: 1 }}
+          >
+            赛事配置加载失败：{configError}
+          </Alert>
+        ) : null}
         <Box className="zppz-page" sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
           {homeLayout ? (
             <Box sx={{ flex: 1, minWidth: 0 }}>{routes}</Box>
@@ -568,17 +564,19 @@ function SiteFooter() {
 
 function RequireLogin({ children }: { children: ReactNode }) {
   const { isLoggedIn, loading } = useAuth();
+  const { error } = useConfig();
   const navigate = useNavigate();
   useEffect(() => {
-    if (!loading && !isLoggedIn) navigateWithViewTransition(navigate, "/login", { replace: true });
-  }, [isLoggedIn, loading, navigate]);
-  if (loading) return <LoadingBlock />;
+    if (!loading && !error && !isLoggedIn) navigateWithViewTransition(navigate, "/login", { replace: true });
+  }, [error, isLoggedIn, loading, navigate]);
+  if (loading || error) return <LoadingBlock />;
   if (!isLoggedIn) return <LoadingBlock />;
   return children;
 }
 function RequireManager({ children }: { children: ReactNode }) {
   const { isAdmin, isPoolEditor, loading } = useAuth();
-  if (loading) return <LoadingBlock />;
+  const { error } = useConfig();
+  if (loading || error) return <LoadingBlock />;
   return isAdmin || isPoolEditor ? children : <Navigate to="/" replace />;
 }
 

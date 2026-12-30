@@ -6,6 +6,7 @@ import { ResourceState, type ApiResource, useApiResource } from "./PagePrimitive
 import { queryKeys } from "../api/queryKeys";
 import { useAuth } from "../contexts/AuthContext";
 import { useConfig } from "../contexts/ConfigContext";
+import { formatTime } from "../utils/time";
 
 export default function Stage2SwapPanel({ onUpdated }: { onUpdated?: (data: SwapMeRead) => void } = {}) {
   const { user } = useAuth();
@@ -62,7 +63,7 @@ function Stage2SwapPanelContent({ resource, onUpdated }: { resource: ApiResource
           <Typography variant="h3">Stage2 投稿与换曲</Typography>
           {resource.data ? <Chip size="small" color={resource.data.is_open ? "success" : "default"} label={resource.data.is_open ? "换曲开放" : "换曲已关闭"} /> : null}
         </Stack>
-        {endAt ? <Typography variant="caption" color="text.secondary">截止：{new Date(endAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}</Typography> : null}
+        {endAt ? <Typography variant="caption" color="text.secondary">截止：{formatTime(endAt)}</Typography> : null}
       </Stack>
       <Divider sx={{ my: 1.5 }} />
       <ResourceState loading={resource.loading} error={resource.error} />

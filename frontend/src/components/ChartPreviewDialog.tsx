@@ -69,6 +69,8 @@ export type CreateMiaViewPreview = (
 ) => MiaViewPreview;
 
 const PLAYER_READY_TIMEOUT_MS = 90_000;
+const PREVIEW_POLL_INTERVAL_MS = 2_000;
+const PREVIEW_POLL_MAX_ATTEMPTS = 30;
 const MOBILE_CONFIRMATION_KEY = "zppz-preview-mobile-confirmed";
 
 const PHASE_LABELS: Partial<Record<PreviewPhase, string>> = {
@@ -78,16 +80,10 @@ const PHASE_LABELS: Partial<Record<PreviewPhase, string>> = {
   "loading-chart": "加载谱面和音乐",
 };
 
-async function fetchAssetText(url: string, signal: AbortSignal): Promise<string> {
+async function fetchAsset(url: string, signal: AbortSignal, label: "谱面" | "素材"): Promise<Response> {
   const response = await fetch(url, { signal, credentials: "omit", cache: "no-store" });
-  if (!response.ok) throw new Error(`谱面下载失败 (${response.status})`);
-  return response.text();
-}
-
-async function fetchAssetBlob(url: string, signal: AbortSignal): Promise<Blob> {
-  const response = await fetch(url, { signal, credentials: "omit", cache: "no-store" });
-  if (!response.ok) throw new Error(`素材下载失败 (${response.status})`);
-  return response.blob();
+  if (!response.ok) throw new Error(`${label}下载失败 (${response.status})`);
+  return response;
 }
 
 async function importCreatePreview(sdkUrl: string): Promise<CreateMiaViewPreview> {
@@ -98,13 +94,13 @@ async function importCreatePreview(sdkUrl: string): Promise<CreateMiaViewPreview
   return module.createPreview;
 }
 
-/** Test seam: swap to inject a fake SDK without dynamic import. */
-export let loadMiaViewCreatePreview: (sdkUrl: string) => Promise<CreateMiaViewPreview> = importCreatePreview;
+/** Test seam: inject a fake SDK without dynamic import. */
+let loadCreatePreview: (sdkUrl: string) => Promise<CreateMiaViewPreview> = importCreatePreview;
 
 export function setMiaViewCreatePreviewLoader(
   loader: ((sdkUrl: string) => Promise<CreateMiaViewPreview>) | null,
 ): void {
-  loadMiaViewCreatePreview = loader ?? importCreatePreview;
+  loadCreatePreview = loader ?? importCreatePreview;
 }
 
 const PHASE_LABELS_READY = "预览已就绪";
@@ -238,10 +234,10 @@ export function ChartPreviewStage({
         if (controller.signal.aborted) return;
         setManifest(next);
         setSelectedSlot((current) => current ?? next.selected_level_slot ?? next.levels[0]?.slot ?? null);
-        if (next.status === "processing" && attempts < 30) {
+        if (next.status === "processing" && attempts < PREVIEW_POLL_MAX_ATTEMPTS) {
           attempts += 1;
           setPhase("preparing");
-          timer = window.setTimeout(() => void load(), 2_000);
+          timer = window.setTimeout(() => void load(), PREVIEW_POLL_INTERVAL_MS);
           return;
         }
         if (next.status === "processing") {
@@ -335,13 +331,18 @@ export function ChartPreviewStage({
     const run = async () => {
       try {
         setPhase("checking-assets");
-        const [maidata, audio, cover, videoResult] = await Promise.all([
-          fetchAssetText(assets.maidata_url, assetAbort.signal),
-          fetchAssetBlob(assets.track_url, assetAbort.signal),
-          fetchAssetBlob(assets.background_url, assetAbort.signal),
+        const [maidataResponse, audioResponse, coverResponse, videoResult] = await Promise.all([
+          fetchAsset(assets.maidata_url, assetAbort.signal, "谱面"),
+          fetchAsset(assets.track_url, assetAbort.signal, "素材"),
+          fetchAsset(assets.background_url, assetAbort.signal, "素材"),
           assets.video_url
             ? fetchCappedBlob(assets.video_url, assetAbort.signal)
             : Promise.resolve({ blob: null, skipped: false }),
+        ]);
+        const [maidata, audio, cover] = await Promise.all([
+          maidataResponse.text(),
+          audioResponse.blob(),
+          coverResponse.blob(),
         ]);
         if (!stillCurrent()) return;
         const video = videoResult.skipped ? undefined : videoResult.blob ?? undefined;
@@ -350,7 +351,7 @@ export function ChartPreviewStage({
         setPhase("loading-player");
         destroyPreview();
         if (!stillCurrent()) return;
-        const createPreview = await loadMiaViewCreatePreview(playerUrl);
+        const createPreview = await loadCreatePreview(playerUrl);
         if (!stillCurrent()) return;
         if (containerRef.current !== container || !container.isConnected) {
           throw new Error("播放器容器已失效，请重新加载预览");

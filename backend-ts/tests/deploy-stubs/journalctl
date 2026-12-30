@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+cat "$SYSTEMD_UNIT_DIR/$2.log" 2>/dev/null || true

@@ -13,8 +13,18 @@ WEB_CONCURRENCY="${WEB_CONCURRENCY:-1}"
 SERVER_PIP_INDEX_URL="${SERVER_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 STORAGE_CONFIG_PATH="${STORAGE_CONFIG_PATH:-}"
 OWNER_USER_CODE_B64="${OWNER_USER_CODE_B64:-}"
+BACKEND_RUNTIME="${BACKEND_RUNTIME:-python}"
+SERVER_NPM_REGISTRY_URL="${SERVER_NPM_REGISTRY_URL:-https://registry.npmmirror.com}"
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+# Keep in step with "engines" in backend-ts/package.json and setup-bun in the workflow.
+BUN_VERSION="1.5.0"
 RUN_USER="${RUN_USER:-$(id -un)}"
 RUN_GROUP="${RUN_GROUP:-$(id -gn)}"
+
+if [ "$BACKEND_RUNTIME" != "python" ] && [ "$BACKEND_RUNTIME" != "bun" ]; then
+  echo "BACKEND_RUNTIME must be python or bun." >&2
+  exit 1
+fi
 
 owner_user_code=""
 if [ -n "$OWNER_USER_CODE_B64" ]; then
@@ -38,17 +48,31 @@ release_dir="$releases_dir/$RELEASE_NAME"
 rollback_archive="$deploy_state_dir/rollback-$RELEASE_NAME.tar.gz"
 rollback_env="$deploy_state_dir/rollback-$RELEASE_NAME.env"
 rollback_service_unit="$deploy_state_dir/rollback-$RELEASE_NAME.service"
+rollback_worker_unit="$deploy_state_dir/rollback-$RELEASE_NAME-worker.service"
 venv_dir="$app_dir/.venv"
 env_file="$app_dir/.env"
 legacy_database_path="$app_dir/backend/zppz_v2.db"
-service_file="/etc/systemd/system/$SERVICE_NAME.service"
-worker_service_file="/etc/systemd/system/$WORKER_SERVICE_NAME.service"
+service_file="$SYSTEMD_UNIT_DIR/$SERVICE_NAME.service"
+worker_service_file="$SYSTEMD_UNIT_DIR/$WORKER_SERVICE_NAME.service"
 worker_unit_preexisting=0
 worker_unit_created=0
 worker_service_mode="combined"
+# Deploying Bun, or replacing an installed Bun release. Until then every step
+# below, including the rollback, is the one Python deployments always had.
+bun_involved=0
+if [ "$BACKEND_RUNTIME" = "bun" ] || grep -qs '^WorkingDirectory=.*/backend-ts$' "$service_file" "$worker_service_file"; then
+  bun_involved=1
+fi
 if systemctl cat "$WORKER_SERVICE_NAME" >/dev/null 2>&1; then
   worker_unit_preexisting=1
   worker_service_mode="separate"
+fi
+# A unit that is neither enabled nor running is left over from a rolled-back
+# deployment. The web service runs the workers in that case.
+if [ "$bun_involved" -eq 1 ] && [ "$worker_unit_preexisting" -eq 1 ] \
+  && ! systemctl is-enabled --quiet "$WORKER_SERVICE_NAME" 2>/dev/null && ! systemctl is-active --quiet "$WORKER_SERVICE_NAME"; then
+  worker_unit_preexisting=0
+  worker_service_mode="combined"
 fi
 
 if [[ "$app_dir" != /* || "$app_dir" == "/" ]]; then
@@ -177,6 +201,75 @@ ensure_sevenzip() {
 
 ensure_sevenzip
 
+# Install the pinned Bun under .deploy, which survives releases, so units of an
+# earlier release keep their binary after a rollback. The npm package is used
+# because npm mirrors carry it; GitHub downloads are unreliable from the host.
+ensure_bun() {
+  local package sha512 registry staging
+  bun_bin="$deploy_state_dir/bun-$BUN_VERSION/bun"
+  if [ ! -x "$bun_bin" ] || [ "$("$bun_bin" --version 2>/dev/null </dev/null)" != "$BUN_VERSION" ]; then
+    case "$(uname -m)" in
+      x86_64 | amd64)
+        if grep -qw avx2 /proc/cpuinfo; then
+          package="bun-linux-x64"
+          sha512="0f8d9d2902aa10918627b102487905f0157633f9d33fa6493ebd69d698772c7a3bf51e163e270b4437b077d3bbc8b467131131366af4df761e6d613c20d1c03e"
+        else
+          package="bun-linux-x64-baseline"
+          sha512="22a29a3bcb18c942c7267a9f902edf77c531b540fdd96d3c5236d05c39a875ef1bd6fbb728e2f414aa37362b428bbe0db9ad7e44448c741048c9cd5f3c04c2bc"
+        fi
+        ;;
+      aarch64 | arm64)
+        package="bun-linux-aarch64"
+        sha512="db0b82978bb30d1c8471c7bdd5870eff39f380224f1cd438b56a7cb40db886b7855b48d594ec28721359e2290f43bacb16e875dd9a675a3efaea6dc972b55885"
+        ;;
+      *)
+        echo "Unsupported CPU architecture for Bun: $(uname -m)" >&2
+        return 1
+        ;;
+    esac
+    # Staged next to the target, not in /tmp, so the binary gets the SELinux label of the application directory.
+    staging="$(mktemp -d "$deploy_state_dir/.bun.XXXXXX")" || return 1
+    for registry in "${SERVER_NPM_REGISTRY_URL%/}" "https://registry.npmjs.org"; do
+      echo "Downloading Bun $BUN_VERSION from $registry"
+      if curl -fsSL --connect-timeout 15 --max-time 300 -o "$staging/bun.tgz" "$registry/@oven/$package/-/$package-$BUN_VERSION.tgz" \
+        && printf '%s  %s\n' "$sha512" "$staging/bun.tgz" | sha512sum -c - >/dev/null; then
+        break
+      fi
+      echo "Bun download from $registry failed or did not match its checksum." >&2
+      rm -f -- "$staging/bun.tgz"
+    done
+    if [ ! -f "$staging/bun.tgz" ] || ! tar -xzf "$staging/bun.tgz" --no-same-owner -C "$staging" package/bin/bun; then
+      rm -rf -- "$staging"
+      echo "Bun $BUN_VERSION could not be installed." >&2
+      return 1
+    fi
+    mkdir -p "$(dirname "$bun_bin")"
+    chmod 755 "$staging/package/bin/bun"
+    mv -f "$staging/package/bin/bun" "$bun_bin"
+    rm -rf -- "$staging"
+  fi
+  # Worker processes report their resolved path, which the checks below compare.
+  bun_bin="$(readlink -f "$bun_bin")"
+  if [ "$("$bun_bin" --version </dev/null)" != "$BUN_VERSION" ]; then
+    echo "Bun $BUN_VERSION does not run on this host." >&2
+    return 1
+  fi
+}
+
+# This script is read from stdin over SSH, so Bun commands must not inherit it.
+install_bun_dependencies() {
+  local registry
+  for registry in "${SERVER_NPM_REGISTRY_URL%/}" "https://registry.npmjs.org"; do
+    if (cd "$app_dir/backend-ts" \
+      && BUN_INSTALL_CACHE_DIR="${BUN_INSTALL_CACHE_DIR:-$deploy_state_dir/bun-cache}" \
+        "$bun_bin" install --frozen-lockfile --production --registry "$registry" </dev/null); then
+      return 0
+    fi
+    echo "Installing backend-ts dependencies from $registry failed." >&2
+  done
+  return 1
+}
+
 rollback_enabled=0
 rollback_in_progress=0
 
@@ -224,6 +317,13 @@ rollback_on_exit() {
         cp "$rollback_env" "$env_file"
         chmod 600 "$env_file"
       fi
+      if [ "$bun_involved" -eq 1 ] && [ "$worker_unit_created" -eq 1 ]; then
+        # The previous web service starts its own workers, so stop this one first.
+        sudo -n systemctl disable --now "$WORKER_SERVICE_NAME" >/dev/null 2>&1 || true
+      fi
+      if [ -f "$rollback_worker_unit" ]; then
+        install_unit_file "$rollback_worker_unit" "$worker_service_file"
+      fi
       if [ -f "$rollback_service_unit" ]; then
         install_unit_file "$rollback_service_unit" "$service_file"
         sudo -n systemctl daemon-reload
@@ -231,7 +331,7 @@ rollback_on_exit() {
       sudo -n systemctl restart "$SERVICE_NAME"
       if [ "$worker_unit_preexisting" -eq 1 ]; then
         sudo -n systemctl restart "$WORKER_SERVICE_NAME"
-      elif [ "$worker_unit_created" -eq 1 ]; then
+      elif [ "$bun_involved" -eq 0 ] && [ "$worker_unit_created" -eq 1 ]; then
         sudo -n systemctl disable --now "$WORKER_SERVICE_NAME" >/dev/null 2>&1 || true
       fi
       if ! systemctl is-active --quiet "$SERVICE_NAME"; then
@@ -254,7 +354,7 @@ rollback_on_exit() {
     chmod 600 "$env_file"
   fi
   rm -f -- "$rollback_env"
-  rm -f -- "$rollback_service_unit"
+  rm -f -- "$rollback_service_unit" "$rollback_worker_unit"
 
   exit "$status"
 }
@@ -275,6 +375,9 @@ mkdir -p "$incoming_dir" "$releases_dir" "$pip_cache_dir" "$app_dir/logs" "$app_
 chmod 755 "$app_dir" "$app_dir/static"
 if [ -f "$service_file" ]; then
   cp "$service_file" "$rollback_service_unit"
+fi
+if [ "$bun_involved" -eq 1 ] && [ "$worker_unit_preexisting" -eq 1 ] && [ -f "$worker_service_file" ]; then
+  cp "$worker_service_file" "$rollback_worker_unit"
 fi
 
 if [ ! -f "$env_file" ]; then
@@ -322,6 +425,11 @@ case "$SERVER_PIP_INDEX_URL" in
     ;;
 esac
 
+if [ "$BACKEND_RUNTIME" = "bun" ] && [[ "$SERVER_NPM_REGISTRY_URL" != https://* ]]; then
+  echo "SERVER_NPM_REGISTRY_URL must be an HTTPS URL." >&2
+  exit 1
+fi
+
 merge_env_file="$(mktemp "$deploy_state_dir/.env.merge.XXXXXX")"
 chmod 600 "$merge_env_file"
 cp "$env_file" "$merge_env_file"
@@ -365,6 +473,13 @@ fi
 if LC_ALL=C grep -q $'\r' "$env_file"; then
   echo "Environment file contains unsupported carriage-return characters: $env_file" >&2
   exit 1
+fi
+
+# systemd lets this file override the unit, so a copy here could contradict the
+# deployed runtime. The deployment setting is the only switch.
+if grep -q '^BACKEND_RUNTIME=' "$env_file"; then
+  sed -i '/^BACKEND_RUNTIME=/d' "$env_file"
+  echo "Removed BACKEND_RUNTIME from $env_file; it is set by the deployment."
 fi
 
 # Existing production files predate these keys. Append only when absent so an
@@ -444,7 +559,11 @@ if [ -e "$release_dir/backend/zppz_v2.db" ] || [ -L "$release_dir/backend/zppz_v
   echo "Invalid V2 release: backend/zppz_v2.db must not be included in a release archive." >&2
   exit 1
 fi
-echo "Detected app kind: fastapi-v2"
+if [ "$BACKEND_RUNTIME" = "bun" ] && { [ ! -f "$release_dir/backend-ts/package.json" ] || [ ! -f "$release_dir/backend-ts/bun.lock" ]; }; then
+  echo "Invalid V2 release: backend-ts/package.json or backend-ts/bun.lock is missing." >&2
+  exit 1
+fi
+echo "Detected app kind: fastapi-v2 (runtime: $BACKEND_RUNTIME)"
 
 if [ ! -w "$app_dir" ]; then
   echo "Deploy user '$RUN_USER' cannot write to $app_dir." >&2
@@ -478,6 +597,10 @@ if [ -n "$unwritable_path" ]; then
   echo "Deploy user '$RUN_USER' cannot overwrite existing path: $unwritable_path" >&2
   echo "The deployment target has incorrect ownership or permissions; update the server's deployment prerequisites." >&2
   exit 1
+fi
+
+if [ "$BACKEND_RUNTIME" = "bun" ]; then
+  ensure_bun
 fi
 
 # Keep a code-only snapshot so a failed dependency install, preparation step,
@@ -526,6 +649,8 @@ if [ -d "$app_dir/frontend/dist" ]; then
   chmod -R a+rX "$app_dir/frontend/dist"
 fi
 
+# The virtualenv is installed for both runtimes. The checks below use it, and
+# switching back to Python does not depend on a package index.
 "$PYTHON_BIN" -m venv "$venv_dir"
 
 pip_with_index() {
@@ -545,10 +670,26 @@ if ! pip_with_index "$SERVER_PIP_INDEX_URL" -r "$app_dir/backend/requirements.tx
   echo "Configured PyPI mirror failed while installing requirements; retrying official PyPI." >&2
   pip_with_index "https://pypi.org/simple" -r "$app_dir/backend/requirements.txt"
 fi
-"$venv_dir/bin/python" -m uvicorn --version
-service_workdir="$app_dir/backend"
-service_exec="$venv_dir/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port $APP_PORT --workers $WEB_CONCURRENCY --no-proxy-headers"
-worker_exec="$venv_dir/bin/python -m app.worker_supervisor"
+if [ "$BACKEND_RUNTIME" = "bun" ]; then
+  install_bun_dependencies
+  service_workdir="$app_dir/backend-ts"
+  # env sets the address last, because values in the environment file override Environment=.
+  service_exec="/usr/bin/env HOST=127.0.0.1 PORT=$APP_PORT $bun_bin src/server.ts"
+  worker_exec="/usr/bin/env $bun_bin src/workers/supervisor.ts"
+  submission_worker_pattern="$bun_bin src/workers/submissionWorker\.ts$"
+  webhook_worker_pattern="$bun_bin src/workers/webhookWorker\.ts$"
+  runtime_environment="Environment=BACKEND_RUNTIME=bun
+Environment=ZPPZ_BUN_BIN=$bun_bin"
+else
+  "$venv_dir/bin/python" -m uvicorn --version
+  service_workdir="$app_dir/backend"
+  service_exec="$venv_dir/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port $APP_PORT --workers $WEB_CONCURRENCY --no-proxy-headers"
+  worker_exec="$venv_dir/bin/python -m app.worker_supervisor"
+  # Anchored at the command end so app.worker_supervisor is not counted.
+  submission_worker_pattern='-m app\.worker$'
+  webhook_worker_pattern="$venv_dir/bin/python -m app.webhook_worker"
+  runtime_environment="Environment=ZPPZ_PYTHON_BIN=$venv_dir/bin/python"
+fi
 
 # Run write-producing database preparation exactly once per deployment, before
 # the service master and its workers are started.
@@ -563,15 +704,29 @@ sudo -n systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
   # Match the explicit DATA_DIR override in the generated systemd service.
   export DATA_DIR="$app_dir/data"
   cd "$service_workdir"
-  "$venv_dir/bin/python" -m app.prepare
-  "$venv_dir/bin/python" -m app.manage worker-recover
-  "$venv_dir/bin/python" -m app.manage storage-check
-  "$venv_dir/bin/python" -m app.manage preview-check
-  "$venv_dir/bin/python" -m app.manage worker-check
-  if [ -n "$owner_user_code" ]; then
-    "$venv_dir/bin/python" -m app.manage set-owner --user-code "$owner_user_code"
+  if [ "$BACKEND_RUNTIME" = "bun" ]; then
+    exec </dev/null
+    "$bun_bin" src/cli/prepare.ts
+    "$bun_bin" src/cli/manage.ts worker-recover
+    "$bun_bin" src/cli/manage.ts storage-check
+    "$bun_bin" src/cli/manage.ts preview-check
+    "$bun_bin" src/cli/manage.ts worker-check
+    if [ -n "$owner_user_code" ]; then
+      "$bun_bin" src/cli/manage.ts set-owner --user-code "$owner_user_code"
+    else
+      echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
+    fi
   else
-    echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
+    "$venv_dir/bin/python" -m app.prepare
+    "$venv_dir/bin/python" -m app.manage worker-recover
+    "$venv_dir/bin/python" -m app.manage storage-check
+    "$venv_dir/bin/python" -m app.manage preview-check
+    "$venv_dir/bin/python" -m app.manage worker-check
+    if [ -n "$owner_user_code" ]; then
+      "$venv_dir/bin/python" -m app.manage set-owner --user-code "$owner_user_code"
+    else
+      echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
+    fi
   fi
 )
 
@@ -630,7 +785,7 @@ WorkingDirectory=$service_workdir
 EnvironmentFile=-$env_file
 Environment=PORT=$APP_PORT
 Environment=DATA_DIR=$app_dir/data
-Environment=ZPPZ_PYTHON_BIN=$venv_dir/bin/python
+$runtime_environment
 Environment=ZPPZ_APP_PORT=$APP_PORT
 Environment=ZPPZ_WEB_CONCURRENCY=$WEB_CONCURRENCY
 ExecStart=$service_exec
@@ -714,9 +869,8 @@ if [ "$worker_service_mode" = "separate" ]; then
     exit 1
   fi
 fi
-# ser1 (~1.6G RAM) runs one submission worker. Anchor at the command end so
-# app.worker_supervisor is not counted.
-submission_workers="$(pgrep -u "$RUN_USER" -fc -- '-m app\.worker$' || true)"
+# ser1 (~1.6G RAM) runs one submission worker.
+submission_workers="$(pgrep -u "$RUN_USER" -fc -- "$submission_worker_pattern" || true)"
 if [ "${submission_workers:-0}" -ne 1 ]; then
   echo "Expected 1 submission worker, found ${submission_workers:-0}." >&2
   systemctl --no-pager --full status "$SERVICE_NAME" >&2 || true
@@ -727,7 +881,7 @@ if [ "${submission_workers:-0}" -ne 1 ]; then
   fi
   exit 1
 fi
-if ! pgrep -u "$RUN_USER" -f "$venv_dir/bin/python -m app.webhook_worker" >/dev/null; then
+if ! pgrep -u "$RUN_USER" -f -- "$webhook_worker_pattern" >/dev/null; then
   echo "The Webhook Worker did not stay active." >&2
   systemctl --no-pager --full status "$SERVICE_NAME" >&2 || true
   if [ "$worker_service_mode" = "separate" ]; then
@@ -828,7 +982,7 @@ rollback_enabled=0
 rm -f "$archive_path"
 rm -f "$rollback_archive"
 rm -f "$rollback_env"
-rm -f "$rollback_service_unit"
+rm -f "$rollback_service_unit" "$rollback_worker_unit"
 
 if [ "$KEEP_RELEASES" -gt 0 ]; then
   mapfile -t old_releases < <(find "$releases_dir" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | awk '{print $2}' | tail -n +"$((KEEP_RELEASES + 1))")

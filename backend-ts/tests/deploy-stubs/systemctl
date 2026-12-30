@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# A small systemctl that really runs the ExecStart of the units in SYSTEMD_UNIT_DIR.
+set -u
+command=""
+unit=""
+now=0
+for argument in "$@"; do
+  case "$argument" in
+    --now) now=1 ;;
+    --*) ;;
+    *) if [ -z "$command" ]; then command="$argument"; else unit="$argument"; fi ;;
+  esac
+done
+file="$SYSTEMD_UNIT_DIR/$unit.service"
+pid_file="$SYSTEMD_UNIT_DIR/$unit.pid"
+enabled_file="$SYSTEMD_UNIT_DIR/$unit.enabled"
+
+active() { [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; }
+setting() { sed -n "s/^$1=//p" "$file"; }
+
+stop() {
+  [ -f "$pid_file" ] || return 0
+  local pid
+  pid="$(cat "$pid_file")"
+  kill -TERM -- "-$pid" 2>/dev/null
+  for _ in $(seq 100); do
+    kill -0 -- "-$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL -- "-$pid" 2>/dev/null
+  rm -f "$pid_file"
+}
+
+start() {
+  [ -f "$file" ] || exit 5
+  local directory environment_file executable
+  local -a environment=()
+  directory="$(setting WorkingDirectory)"
+  environment_file="$(setting EnvironmentFile)"
+  environment_file="${environment_file#-}"
+  executable="$(setting ExecStart)"
+  mapfile -t environment < <(setting Environment)
+  # As in systemd, the environment file is applied after Environment=.
+  if [ -f "$environment_file" ]; then
+    mapfile -t -O "${#environment[@]}" environment < <(grep -E '^[A-Z0-9_]+=' "$environment_file")
+  fi
+  (
+    cd "$directory" || exit 1
+    # shellcheck disable=SC2086
+    exec setsid env -i PATH=/usr/bin:/bin HOME="$HOME" "${environment[@]}" $executable
+  ) >>"$SYSTEMD_UNIT_DIR/$unit.log" 2>&1 </dev/null &
+  echo "$!" > "$pid_file"
+}
+
+case "$command" in
+  cat) [ -f "$file" ] && cat "$file" ;;
+  is-enabled) [ -f "$enabled_file" ] ;;
+  is-active) active ;;
+  enable) touch "$enabled_file" ;;
+  disable) rm -f "$enabled_file"; [ "$now" -eq 0 ] || stop ;;
+  stop) stop ;;
+  restart) stop; start ;;
+  status) active && echo "$unit is running" ;;
+  daemon-reload) ;;
+  *) echo "unexpected systemctl $*" >&2; exit 1 ;;
+esac

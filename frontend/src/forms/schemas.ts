@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { RESET_CONFIRMATION, ROTATE_CONFIRMATION } from "../../../shared/contracts.ts";
+
+export { RESET_CONFIRMATION, ROTATE_CONFIRMATION };
 
 export const authSchema = z.object({
   mode: z.enum(["login", "register"]),
@@ -49,7 +52,7 @@ export const eventSettingsSchema = z.object({
 });
 
 export const resetConfirmationSchema = z.object({
-  confirmation: z.string().refine((value) => value === "清除全部数据", "请输入完整确认词"),
+  confirmation: z.string().refine((value) => value === RESET_CONFIRMATION, "请输入完整确认词"),
 });
 
 export const eventRotateSchema = z.object({
@@ -62,7 +65,7 @@ export const eventRotateSchema = z.object({
     .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, "slug 只能包含小写字母、数字与连字符"),
   confirmation: z.string().min(1, "请输入确认词"),
 }).superRefine((value, context) => {
-  if (value.confirmation !== "归档并开启新届") {
+  if (value.confirmation !== ROTATE_CONFIRMATION) {
     context.addIssue({ code: "custom", path: ["confirmation"], message: "请输入完整确认词" });
   }
 });

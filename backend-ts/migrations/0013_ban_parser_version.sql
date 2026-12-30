@@ -1,0 +1,1 @@
+ALTER TABLE ban_imports ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 2;

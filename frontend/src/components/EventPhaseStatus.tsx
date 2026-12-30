@@ -4,6 +4,9 @@ import { Clock3 } from "lucide-react";
 import type { EventPhaseName, EventPhasesRead } from "../api/v1";
 import { useEventTheme } from "../contexts/EventThemeProvider";
 import { hexToRgb, rgbaString } from "../utils/colorMath";
+import { formatPhaseDateTime, parseApiTime } from "../utils/time";
+
+export { formatPhaseDateTime };
 
 export const PHASE_LABELS: Record<EventPhaseName, string> = {
   registration: "报名",
@@ -13,32 +16,21 @@ export const PHASE_LABELS: Record<EventPhaseName, string> = {
   guess: "猜谱",
 };
 
-const PHASE_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
-  timeZone: "Asia/Shanghai",
-  month: "numeric",
-  day: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-export function formatPhaseDateTime(value: string): string {
-  return PHASE_DATE_TIME_FORMATTER.format(new Date(value));
-}
-
 export function isGuessEnded(phases: EventPhasesRead, now?: number): boolean {
   if (phases.active_phase !== null) return false;
-  const referenceTime = now ?? (phases.server_time ? new Date(phases.server_time).getTime() : Date.now());
+  const referenceTime = now ?? (parseApiTime(phases.server_time)?.getTime() ?? Date.now());
   const guessWindow = phases.phases.find((item) => item.phase === "guess");
-  return Boolean(guessWindow && new Date(guessWindow.ends_at).getTime() <= referenceTime);
+  const endsAt = parseApiTime(guessWindow?.ends_at);
+  return Boolean(endsAt && endsAt.getTime() <= referenceTime);
 }
 
 export function isRegistrationClosed(phases: EventPhasesRead, now?: number): boolean {
   if (phases.phase_mode === "manual" && phases.manual_phase === "registration") return false;
   const registrationWindow = phases.phases.find((item) => item.phase === "registration");
   if (!registrationWindow) return false;
-  const referenceTime = now ?? (phases.server_time ? new Date(phases.server_time).getTime() : Date.now());
-  return new Date(registrationWindow.ends_at).getTime() <= referenceTime;
+  const referenceTime = now ?? (parseApiTime(phases.server_time)?.getTime() ?? Date.now());
+  const endsAt = parseApiTime(registrationWindow.ends_at);
+  return Boolean(endsAt && endsAt.getTime() <= referenceTime);
 }
 
 export function phaseStatusLabel(phases: EventPhasesRead, now?: number): string {
@@ -48,7 +40,7 @@ export function phaseStatusLabel(phases: EventPhasesRead, now?: number): string 
 
 export function formatCountdown(target?: string | null, now = Date.now()): string {
   if (!target) return "暂无下一阶段时间";
-  const remaining = Math.max(0, new Date(target).getTime() - now);
+  const remaining = Math.max(0, (parseApiTime(target)?.getTime() ?? now) - now);
   if (!remaining) return "即将切换阶段";
   const seconds = Math.floor(remaining / 1000);
   const days = Math.floor(seconds / 86400);
@@ -59,9 +51,8 @@ export function formatCountdown(target?: string | null, now = Date.now()): strin
 
 export function PhaseHeadline({ phases }: { phases: EventPhasesRead }) {
   const clockOffset = useMemo(() => {
-    if (!phases.server_time) return 0;
-    const serverTime = new Date(phases.server_time).getTime();
-    return Number.isFinite(serverTime) ? serverTime - Date.now() : 0;
+    const serverTime = parseApiTime(phases.server_time)?.getTime();
+    return serverTime !== undefined && Number.isFinite(serverTime) ? serverTime - Date.now() : 0;
   }, [phases.server_time]);
   const [now, setNow] = useState(() => Date.now() + clockOffset);
   useEffect(() => {
@@ -77,7 +68,7 @@ export function PhaseHeadline({ phases }: { phases: EventPhasesRead }) {
       {phases.phase_mode === "manual" ? <Chip color="warning" variant="outlined" label="管理员手动接管" /> : null}
       <Stack direction="row" spacing={0.75} sx={{ alignItems: "center", color: "text.secondary" }}>
         <Clock3 size={16} aria-hidden="true" />
-        <Typography variant="body2" aria-live="polite" aria-atomic="true"><Box component="span" sx={{ fontVariantNumeric: "tabular-nums", fontWeight: 700 }}>{formatCountdown(target, now)}</Box>{target ? ` · ${new Date(target).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}` : ""}</Typography>
+        <Typography variant="body2" aria-live="polite" aria-atomic="true"><Box component="span" sx={{ fontVariantNumeric: "tabular-nums", fontWeight: 700 }}>{formatCountdown(target, now)}</Box>{target ? ` · ${formatPhaseDateTime(target)}` : ""}</Typography>
       </Stack>
     </Stack>
   );
@@ -87,7 +78,7 @@ export function PhaseTimeline({ phases }: { phases: EventPhasesRead }) {
   const { palette } = useEventTheme();
   const ordered = useMemo(() => phases.phases, [phases.phases]);
   const currentIndex = ordered.findIndex((item) => item.phase === phases.active_phase);
-  const referenceTime = phases.server_time ? new Date(phases.server_time).getTime() : Date.now();
+  const referenceTime = parseApiTime(phases.server_time)?.getTime() ?? Date.now();
   const activeGlow = rgbaString(hexToRgb(palette.main), 0.18);
   return (
     <Paper variant="outlined" sx={{ p: { xs: 1.5, sm: 2.5 }, overflowX: "auto", borderRadius: 0, bgcolor: "transparent" }}>
@@ -98,7 +89,7 @@ export function PhaseTimeline({ phases }: { phases: EventPhasesRead }) {
         <Box sx={{ position: "relative", display: "grid", gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", sm: `repeat(${Math.max(ordered.length, 1)}, minmax(96px, 1fr))` }, gap: { xs: 1.5, sm: 1 } }}>
           {ordered.map((item, index) => {
             const active = item.phase === phases.active_phase;
-            const completed = new Date(item.ends_at).getTime() <= referenceTime;
+            const completed = (parseApiTime(item.ends_at)?.getTime() ?? Infinity) <= referenceTime;
             const startsAt = formatPhaseDateTime(item.starts_at);
             const endsAt = formatPhaseDateTime(item.ends_at);
             return (

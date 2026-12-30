@@ -117,6 +117,6 @@ def test_deploy_expects_one_submission_worker() -> None:
 
 def test_compose_defines_one_submission_worker() -> None:
     compose = COMPOSE_FILE.read_text(encoding="utf-8")
-    assert compose.count('command: ["python", "-m", "app.worker"]') == 1
-    assert 'command: ["python", "-m", "app.webhook_worker"]' in compose
+    assert compose.count('command: ["bun", "src/workers/submissionWorker.ts"]') == 1
+    assert 'command: ["bun", "src/workers/webhookWorker.ts"]' in compose
     assert "worker-2:" not in compose

@@ -1,6 +1,7 @@
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { ThemeProvider } from "@mui/material";
 import { useEventBackgrounds } from "../hooks/useEventBackgrounds";
+import { scheduleIdleCallback } from "../hooks/useIdleCallback";
 import { createAppTheme } from "../theme";
 import {
   applyPaletteCssVars,
@@ -81,16 +82,10 @@ export function EventThemeProvider({ children }: { children: ReactNode }) {
           if (!cancelled) setExtracting(false);
         });
     };
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-      cancelIdleCallback?: (handle: number) => void;
-    };
-    const idleId = idleWindow.requestIdleCallback?.(run, { timeout: 1200 });
-    const timeoutId = idleId === undefined ? window.setTimeout(run, 200) : undefined;
+    const cancel = scheduleIdleCallback(run, { timeout: 1200, fallbackDelay: 200 });
     return () => {
       cancelled = true;
-      if (idleId !== undefined) idleWindow.cancelIdleCallback?.(idleId);
-      if (timeoutId !== undefined) window.clearTimeout(timeoutId);
+      cancel();
     };
   }, [sourceUrl]);
 

@@ -1,0 +1,1 @@
+ALTER TABLE guess_charts ADD COLUMN designer VARCHAR(200) NOT NULL DEFAULT '';

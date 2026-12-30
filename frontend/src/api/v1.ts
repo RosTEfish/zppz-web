@@ -11,8 +11,9 @@ export { displayPersonName, formatDuration, formatMB, formatTime } from "./forma
 export { submissionContentType } from "./uploads";
 export type { SubmissionUploadOptions, SubmissionUploadProgress } from "./uploads";
 
-export type Track = "normal" | "j" | "exhibition";
-export type EventPhaseName = "registration" | "submission_1" | "submission_2" | "submission_buffer" | "guess";
+import type { Track } from "../../../shared/contracts.ts";
+export type { Track };
+export type EventPhaseName = components["schemas"]["EventPhaseRead"]["phase"];
 
 export type PhaseCapabilities = components["schemas"]["PhaseCapabilitiesRead"];
 export type EventPhaseWindow = components["schemas"]["EventPhaseRead"];
@@ -26,76 +27,29 @@ export type AdminStoredFileRead = components["schemas"]["AdminStoredFileRead"];
 export type EventRead = components["schemas"]["EventRead"];
 export type EventSettingsRead = components["schemas"]["EventSettingsRead"];
 
-export interface WebhookEndpointRead {
-  id: string;
-  callback_url: string;
-  events: Array<"chart.published" | "chart.updated">;
-  schema_version: number;
-  status: string;
-  activated_at?: string | null;
-  verified_at?: string | null;
-  consecutive_failures: number;
-  last_success_at?: string | null;
-  last_failure_at?: string | null;
-  last_error: string;
-}
-
-export interface WebhookIntegrationRead {
-  id: string;
-  name: string;
-  token_prefix: string;
-  is_active: boolean;
-  created_at: string;
-  revoked_at?: string | null;
-  endpoint?: WebhookEndpointRead | null;
-  pending_deliveries: number;
-  failed_deliveries: number;
-}
-
-export interface WebhookCredentialsRead {
-  integration_id: string;
-  integration_token: string;
-  webhook_secret: string;
-}
-
-export interface EventUpdatePayload {
-  name: string;
-  participant_song_limit: number;
-  audience_song_limit: number;
-  draw_songs_per_participant: number;
-  true_love_vote_limit_below_14: number;
-  true_love_vote_limit_at_least_14: number;
-  funny_vote_limit: number;
-  announcement_text: string;
-}
+export type WebhookEndpointRead = components["schemas"]["WebhookEndpointRead"];
+export type WebhookIntegrationRead = components["schemas"]["WebhookIntegrationRead"];
+export type WebhookCredentialsRead = components["schemas"]["WebhookCredentialsRead"];
+export type EventUpdatePayload = components["schemas"]["EventUpdate"];
 
 export type BootstrapRead = components["schemas"]["BootstrapRead"];
 export type PaginatedStoredFilesRead = components["schemas"]["PaginatedStoredFilesRead"];
 export type GuessAvailabilityRead = components["schemas"]["GuessAvailabilityRead"];
 export type DownloadPreparation = components["schemas"]["DownloadPreparation"];
 
-export interface BackgroundAssetRead {
-  file_name: string;
-  url: string;
-}
+export type BackgroundAssetRead = components["schemas"]["BackgroundAssetRead"];
 
 export type SubmissionUploadIntent = components["schemas"]["SubmissionUploadIntentRead"];
 export type SubmissionProcessingJob = components["schemas"]["SubmissionProcessingJobRead"];
 
 export type SongRead = components["schemas"]["SongRead"];
 
-export interface SongPayload {
-  song_name: string;
-  artist: string;
-  song_type?: string;
-  remark: string;
-  acknowledge_ban_warning?: boolean;
-}
+export type SongPayload = components["schemas"]["SongCreate"];
 
-export type BanCheckStatus = "exact" | "review" | "clear" | "unavailable";
+export type BanCheckStatus = components["schemas"]["BanCheckResponse"]["status"];
 
 export type BanMatchRead = components["schemas"]["BanMatchRead"];
-export type BanCheckRead = Omit<components["schemas"]["BanCheckResponse"], "status"> & { status: BanCheckStatus };
+export type BanCheckRead = components["schemas"]["BanCheckResponse"];
 export type BanSearchRead = components["schemas"]["BanSearchResponse"];
 export type BanImportRead = components["schemas"]["BanImportRead"];
 export type BanImportPreviewRead = components["schemas"]["BanImportPreview"];
@@ -103,284 +57,38 @@ export type StoredFileRead = components["schemas"]["StoredFileRead"];
 export type SubmissionTargetRead = components["schemas"]["SubmissionTargetRead"];
 export type SubmissionTargetsResponse = components["schemas"]["SubmissionTargetsResponse"];
 
-export interface DrawAssignmentRead {
-  id: number;
-  assigned_to: PublicUserRead;
-  song: SongRead;
-  created_at: string;
-  status?: "active" | "returned" | "replaced";
-  draw_kind?: "initial" | "swap";
-  replaces_assignment_id?: number | null;
-}
+export type DrawAssignmentRead = components["schemas"]["DrawAssignmentRead"];
+export type SwapAssignmentRead = components["schemas"]["SwapAssignmentRead"];
+export type AdminDrawStatsRead = components["schemas"]["AdminDrawStatsRead"];
+export type SwapMode = components["schemas"]["SwapSelectionUpdate"]["mode"];
+export type SwapRollItemRead = components["schemas"]["SwapRollItemRead"];
+export type SwapRollRead = components["schemas"]["SwapRollRead"];
+export type SwapMeRead = components["schemas"]["SwapMeRead"];
+export type SwapAuditAssignmentRead = components["schemas"]["SwapAuditAssignmentRead"];
+export type SwapAuditItemRead = components["schemas"]["SwapAuditItemRead"];
+export type SwapAuditRequestRead = components["schemas"]["SwapAuditRequestRead"];
+export type SwapAuditRoundRead = components["schemas"]["SwapAuditRoundRead"];
+export type SwapAuditRead = components["schemas"]["SwapAuditRead"];
 
-export interface SwapAssignmentRead extends DrawAssignmentRead {
-  selected: boolean;
-  can_swap: boolean;
-  has_submission: boolean;
-}
-
-export interface AdminDrawStatsRead {
-  assignments: number;
-  assigned_users: number;
-  has_submission: boolean;
-  can_redraw: boolean;
-}
-
-export type SwapMode = "return_and_draw" | "return_only";
-
-export interface SwapRollItemRead {
-  id: number;
-  position: number;
-  original: DrawAssignmentRead;
-  replacement?: DrawAssignmentRead | null;
-}
-
-export interface SwapRollRead {
-  id: number;
-  round_id?: number;
-  status: string;
-  created_at: string;
-  items: SwapRollItemRead[];
-}
-
-export interface SwapMeRead {
-  is_open: boolean;
-  active_phase: EventPhaseName | null;
-  round?: {
-    id: number;
-    status: string;
-    round_kind: string;
-    starts_at: string;
-    ends_at: string;
-    roll_count: number;
-    finalized_at?: string | null;
-  } | null;
-  assignments: SwapAssignmentRead[];
-  last_roll?: SwapRollRead | null;
-}
-
-export interface SwapAuditAssignmentRead {
-  id: number;
-  song: SongRead;
-  status: "active" | "returned" | "replaced" | string;
-  draw_kind: "initial" | "swap" | string;
-  created_at: string;
-}
-
-export interface SwapAuditItemRead {
-  position: number;
-  original: SwapAuditAssignmentRead;
-  replacement?: SwapAuditAssignmentRead | null;
-}
-
-export interface SwapAuditRequestRead {
-  id: number;
-  round_id?: number;
-  user: UserRead;
-  status: string;
-  created_at?: string;
-  items: SwapAuditItemRead[];
-}
-
-export interface SwapAuditRoundRead {
-  id: number;
-  status: string;
-  round_kind: string;
-  starts_at: string;
-  ends_at: string;
-  random_seed?: string;
-  finalized_at?: string | null;
-  roll_count: number;
-}
-
-export interface SwapAuditRead {
-  round: SwapAuditRoundRead | null;
-  rounds: SwapAuditRoundRead[];
-  requests: SwapAuditRequestRead[];
-  message?: string;
-}
-
-export interface GuessChartRead {
-  id: number;
-  title: string;
-  author: string;
-  designer: string;
-  level: string;
-  lane: Track | string;
-  guess_group_key: string;
-  designer_guess_group?: string;
-  source_submission_type: string;
-  source_submission_id?: number | null;
-  source_level_slot?: string;
-  cover_path: string;
-  cover_thumb_path?: string;
-  storage_path?: string;
-  is_self_selected: boolean;
-  plays: number;
-  created_at: string;
-  love_votes: number;
-  funny_votes: number;
-  my_votes: string[];
-  love_vote_bucket: LoveVoteBucket;
-  love_vote_bucket_override?: LoveVoteBucket | null;
-  love_vote_bucket_auto?: LoveVoteBucket;
-  track_duration_seconds?: number | null;
-  is_long_track?: boolean;
-  can_download?: boolean;
-  can_vote?: boolean;
-  can_comment?: boolean;
-  can_author_guess?: boolean;
-  can_preview?: boolean;
-}
-
-export interface ArchiveEditionRead {
-  id: number;
-  name: string;
-  slug: string;
-  chart_count: number;
-}
-
-export interface ArchiveChartRead extends GuessChartRead {
-  event_id: number;
-  event_name: string;
-  /** Contest submitter account id; null for admin imports / unknown sources. */
-  submitter_user_id: number | null;
-  /** Display label for “按谱师” grouping (submitter, not maidata designer text). */
-  submitter_label: string;
-}
-
-export interface EventRotateResponse {
-  message: string;
-  archived_event: EventRead;
-  current_event: EventRead;
-  purged_public_packages: number;
-}
-
-export type PreviewStatus = "ready" | "processing" | "unsupported" | "failed";
-
-export interface PreviewManifest {
-  status: PreviewStatus;
-  message: string;
-  source_version: string;
-  expires_at: string | null;
-  selected_level_slot: number | null;
-  levels: Array<{ slot: number; difficulty_index: number; level: string }>;
-  assets: null | {
-    maidata_url: string;
-    track_url: string;
-    background_url: string;
-    video_url: string | null;
-  };
-  player_url: string;
-  renderer_url: string;
-  player_origin: string;
-}
-
-export interface GuessCommentRead {
-  id: number;
-  content: string;
-  user: PublicUserRead;
-  created_at: string;
-}
-
-export interface AuthorGuessState {
-  can_guess: boolean;
-  candidates: Array<{ user_id: number; display_id: string }>;
-  my_guess_user_id?: number | null;
-}
-
-export interface DesignerGuessOverview {
-  can_guess: boolean;
-  candidates: Array<{ user_id: number; display_id: string }>;
-  states: Array<{ chart_id: number; guessed_user_id?: number | null }>;
-}
-
-export interface BatchDeleteResponse {
-  deleted: number;
-  message: string;
-}
-
-export interface AdminResetResponse {
-  message: string;
-  event_id: number;
-  event_name: string;
-  event_slug: string;
-  deleted: Record<string, number>;
-  file_cleanup_warnings: string[];
-}
-
-export interface AuthorCandidateAdmin {
-  user: UserRead;
-  song_count: number;
-  selected: boolean;
-  display_id: string;
-}
-
-export interface GuessImportIssueRead {
-  id: number;
-  source_type: string;
-  file_name: string;
-  issue_type: string;
-  message: string;
-  created_at: string;
-}
-
-export interface GuessImportSummary {
-  message: string;
-  scanned: number;
-  created: number;
-  updated: number;
-  deleted: number;
-  issues: number;
-}
-
-export interface GuessStats {
-  scope: "all" | "j";
-  overview: {
-    charts: number;
-    views: number;
-    love_votes: number;
-    funny_votes: number;
-    guess_records: number;
-    counted_guesses: number;
-    correct_guesses: number;
-    accuracy: number | null;
-    users_guessing: number;
-    users_guessed: number;
-  };
-  chart_stats: Array<Record<string, unknown>>;
-  user_stats: Array<Record<string, unknown>>;
-  candidate_stats: Array<Record<string, unknown>>;
-  author_stats: Array<Record<string, unknown>>;
-  guess_details?: Array<Record<string, unknown>>;
-}
-
-export interface GuessStatsDetails {
-  items: Array<Record<string, unknown>>;
-  total: number;
-  limit: number;
-  offset: number;
-}
-
-export interface VoteMutationResponse {
-  message: string;
-  vote_counts?: { love: number; funny: number };
-  my_votes?: string[];
-  love_vote_quota?: LoveVoteQuotaRead;
-}
-
-export type LoveVoteBucket = "below_14" | "at_least_14";
-
-export interface LoveVoteQuotaTier {
-  used: number;
-  limit: number;
-  remaining: number;
-}
-
-export interface LoveVoteQuotaRead {
-  below_14: LoveVoteQuotaTier;
-  at_least_14: LoveVoteQuotaTier;
-}
+export type LoveVoteBucket = components["schemas"]["GuessChartRead"]["love_vote_bucket"];
+export type LoveVoteQuotaTier = components["schemas"]["LoveVoteQuotaBucketRead"];
+export type LoveVoteQuotaRead = components["schemas"]["LoveVoteQuotaRead"];
+export type GuessChartRead = components["schemas"]["GuessChartRead"];
+export type ArchiveEditionRead = components["schemas"]["ArchiveEditionRead"];
+export type ArchiveChartRead = components["schemas"]["ArchiveChartRead"];
+export type EventRotateResponse = components["schemas"]["EventRotateResponse"];
+export type PreviewStatus = components["schemas"]["PreviewManifestRead"]["status"];
+export type PreviewManifest = components["schemas"]["PreviewManifestRead"];
+export type GuessCommentRead = components["schemas"]["GuessCommentRead"];
+export type DesignerGuessOverview = components["schemas"]["DesignerGuessOverview"];
+export type BatchDeleteResponse = components["schemas"]["BatchDeleteResponse"];
+export type AdminResetResponse = components["schemas"]["AdminResetResponse"];
+export type AuthorCandidateAdmin = components["schemas"]["AuthorCandidateAdmin"];
+export type GuessImportIssueRead = components["schemas"]["GuessImportIssueRead"];
+export type GuessImportSummary = components["schemas"]["GuessImportSummary"];
+export type GuessStats = components["schemas"]["GuessStats"];
+export type GuessStatsDetails = components["schemas"]["GuessStatsDetails"];
+export type VoteMutationResponse = components["schemas"]["VoteMutationResponse"];
 
 export const api = {
   bootstrap: (options?: RequestInit) => apiRequest<BootstrapRead>("/bootstrap", options),
@@ -390,18 +98,15 @@ export const api = {
   logout: () => apiRequest<{ message: string }>("/auth/logout", { method: "POST" }),
   updateProfile: (display_name: string, identity: Identity) => apiRequest<{ user: UserRead }>("/auth/me", { method: "PUT", body: JSON.stringify({ display_name, identity }) }),
   changePassword: (old_password: string, new_password: string) => apiRequest<{ message: string }>("/auth/change-password", { method: "POST", body: JSON.stringify({ old_password, new_password }) }),
-  currentEvent: (options?: RequestInit) => apiRequest<EventRead>("/events/current", options),
   updateEvent: (payload: EventUpdatePayload) => apiRequest<EventRead>("/admin/events/current", { method: "PUT", body: JSON.stringify(payload) }),
   rotateEvent: (payload: { name: string; slug: string; confirmation: string }) =>
     apiRequest<EventRotateResponse>("/admin/events/rotate", { method: "POST", body: JSON.stringify(payload) }),
   resetAllData: (confirmation: string) => apiRequest<AdminResetResponse>("/admin/reset", { method: "POST", body: JSON.stringify({ confirmation }) }),
   archiveEditions: (signal?: AbortSignal) => apiRequest<ArchiveEditionRead[]>("/guess-archive/editions", { signal }),
   archiveCharts: (signal?: AbortSignal) => apiRequest<ArchiveChartRead[]>("/guess-archive/charts", { signal }),
-  archiveChart: (id: number) => apiRequest<ArchiveChartRead>(`/guess-archive/charts/${id}`),
   downloadArchiveChart: (id: number) => downloadPrepared(`/guess-archive/charts/${id}/download-metadata`),
   downloadArchiveCharts: (ids: number[]) => downloadRemoteFiles(`/guess-archive/charts/download-metadata?ids=${ids.join(",")}`),
   archivePreviewManifest: (id: number, signal?: AbortSignal) => apiRequest<PreviewManifest>(`/guess-archive/charts/${id}/preview-manifest`, { signal }),
-  eventPhases: (options?: RequestInit) => apiRequest<EventPhasesRead>("/event/phases", options),
   updateEventPhases: (payload: EventPhasesUpdate) => apiRequest<EventPhasesRead>("/admin/event/phases", { method: "PUT", body: JSON.stringify(payload) }),
   guessAvailability: (options?: RequestInit) => apiRequest<GuessAvailabilityRead>("/guess-game/availability", options),
 
@@ -434,7 +139,6 @@ export const api = {
   },
   previewBanlist: (id: number) => apiRequest<BanImportPreviewRead>(`/admin/banlist/${id}/preview`),
   publishBanlist: (id: number) => apiRequest<BanImportRead>(`/admin/banlist/${id}/publish`, { method: "POST" }),
-  addBanAlias: (entry_id: number, title: string, artist: string) => apiRequest<{ message: string; entry_id: number }>("/admin/banlist/aliases", { method: "POST", body: JSON.stringify({ entry_id, title, artist }) }),
 
   myDraw: (signal?: AbortSignal) => apiRequest<DrawAssignmentRead[]>("/draw/results", { signal }),
   runDraw: () => apiRequest<DrawAssignmentRead[]>("/admin/draw", { method: "POST" }),
@@ -487,9 +191,6 @@ export const api = {
   unvote: (chart_id: number, vote_type: "love" | "funny") => apiRequest<VoteMutationResponse>("/guess-game/vote", { method: "DELETE", body: JSON.stringify({ chart_id, vote_type }) }),
   comments: (chartId: number) => apiRequest<GuessCommentRead[]>(`/guess-game/charts/${chartId}/comments`),
   createComment: (chartId: number, content: string) => apiRequest<GuessCommentRead>(`/guess-game/charts/${chartId}/comments`, { method: "POST", body: JSON.stringify({ content }) }),
-  authorGuess: (chartId: number) => apiRequest<AuthorGuessState>(`/guess-game/charts/${chartId}/author-guess`),
-  saveAuthorGuess: (chartId: number, guessed_user_id: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/author-guess`, { method: "PUT", body: JSON.stringify({ guessed_user_id }) }),
-  clearAuthorGuess: (chartId: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/author-guess`, { method: "DELETE" }),
   designerGuesses: (signal?: AbortSignal) => apiRequest<DesignerGuessOverview>("/guess-game/designer-guesses", { signal }),
   saveDesignerGuess: (chartId: number, guessed_user_id: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/designer-guess`, { method: "PUT", body: JSON.stringify({ guessed_user_id }) }),
   clearDesignerGuess: (chartId: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/designer-guess`, { method: "DELETE" }),
@@ -500,7 +201,7 @@ export const api = {
     form.set("file", file);
     return apiRequest<{ archive_id: number; charts: GuessChartRead[] }>("/admin/guess-game/charts/import", { method: "POST", body: form });
   },
-  updateChart: (id: number, payload: { title: string; author: string; designer: string; level: string; lane: string; guess_group_key: string; is_self_selected: boolean; love_vote_bucket_override: LoveVoteBucket | null }) => apiRequest<GuessChartRead>(`/admin/guess-game/charts/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  updateChart: (id: number, payload: components["schemas"]["GuessChartCreate"]) => apiRequest<GuessChartRead>(`/admin/guess-game/charts/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
   deleteChart: (id: number) => apiRequest<{ message: string }>(`/admin/guess-game/charts/${id}`, { method: "DELETE" }),
   batchDeleteAdminCharts: (ids: number[]) => apiRequest<BatchDeleteResponse>("/admin/guess-game/charts/batch-delete", { method: "POST", body: JSON.stringify({ ids }) }),
   parseSubmissions: () => apiRequest<GuessImportSummary>("/admin/guess-game/parse-submissions", { method: "POST" }),
