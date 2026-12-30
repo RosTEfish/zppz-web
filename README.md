@@ -1,10 +1,12 @@
 # ZPPZ Web
 
-这谱谱这赛事平台 V2，使用 React + Vite 前端和 FastAPI 后端。`backend-ts/` 是尚未切换上线的 Bun + Elysia 后端，生产仍由 systemd 启动 Python。
+这谱谱这赛事平台 V2，使用 React + Vite 前端和 Bun + Elysia 后端。生产由 systemd 在 `/opt/zppz/backend-ts` 以 Bun 运行 `src/server.ts`、`submissionWorker.ts` 和 `webhookWorker.ts`；`backend/` 保留 Python FastAPI 后端，用于回滚。
 
 ## 目录
 
-- `backend/`：FastAPI、SQLAlchemy、Alembic、业务模块和后端测试。
+- `backend/`：FastAPI、SQLAlchemy、Alembic、业务模块和后端测试；保留用于回滚。
+- `backend-ts/`：当前生产使用的 Bun + Elysia 后端、CLI、worker 和后端测试。
+- `shared/`：前端与 Bun 后端共享的契约常量（如 `shared/contracts.ts`）。
 - `frontend/`：React + TypeScript + Vite 前端。
 - `infra/`：Nginx 配置。
 - `scripts/deploy_remote.sh`：GitHub Actions 远程部署脚本。
@@ -22,7 +24,17 @@ bun run dev
 
 ## 本地后端
 
-后端会在启动时自动加载当前目录下的 `.env` 文件（python-dotenv）。先复制示例并填写本机所需的值：
+当前后端使用 Bun + Elysia。Bun 会自动加载当前目录下的 `.env`；从 `backend-ts` 启动且当前目录没有 `.env` 时，还会加载仓库根目录的 `.env`。先复制示例并填写本机所需的值：
+
+```bash
+cp .env.example .env           # 修改其中的 SECRET_KEY、ADMIN_SEED_PASSWORD 等
+cd backend-ts
+bun install
+bun run db:prepare             # 仅当设置了 ADMIN_SEED_PASSWORD 时才会创建默认管理员
+bun run start
+```
+
+旧的 Python 后端保留用于回滚，也可以在本地运行：
 
 ```bash
 cd backend
@@ -34,7 +46,7 @@ python -m app.prepare          # 仅当设置了 ADMIN_SEED_PASSWORD 时才会�
 uvicorn app.main:app --reload --port 8000
 ```
 
-> `python -m app.prepare` 用于建库/迁移并导入初始数据。默认管理员（`ADMIN_SEED_CODE`，默认 `admin`）只在设置 `ADMIN_SEED_PASSWORD` 后才会被创建；本地开发没有管理员账号时，设置该变量后重新执行一次即可。
+> Bun 后端的 `bun run db:prepare`（部署时执行 `bun src/cli/prepare.ts`）和旧 Python 后端的 `python -m app.prepare` 都用于建库/迁移并导入初始数据。默认管理员（`ADMIN_SEED_CODE`，默认 `admin`）只在设置 `ADMIN_SEED_PASSWORD` 后才会被创建；本地开发没有管理员账号时，设置该变量后对当前后端重新执行一次即可。
 
 ## 测试
 
@@ -54,7 +66,7 @@ cd frontend && bun install && bun run build && bunx playwright install chromium 
 
 浏览器冒烟只打开首页、登录页，并用 Bun `prepare` 种下的管理员进入账号页。API 金路径仍在 `backend/tests/test_golden_paths.py`。MiaView 预览播放器不在这套测试里。
 
-`bun run test:e2e` 会运行 `scripts/e2e_server.sh`：在仓库根目录 `.e2e/` 里建临时 SQLite，执行 Bun `prepare`，再由 Bun 后端托管已经构建的 `frontend/dist`，默认地址是 `http://127.0.0.1:8765`。不需要生产密钥或 R2。Linux CI 用 `bunx playwright install --with-deps chromium` 安装系统依赖。生产 systemd 仍启动 Python API。
+`bun run test:e2e` 会运行 `scripts/e2e_server.sh`：在仓库根目录 `.e2e/` 里建临时 SQLite，执行 Bun `prepare`，再由 Bun 后端托管已经构建的 `frontend/dist`，默认地址是 `http://127.0.0.1:8765`。不需要生产密钥或 R2。Linux CI 用 `bunx playwright install --with-deps chromium` 安装系统依赖。生产 systemd 启动 Bun API 和 worker。
 
 CI 每次新建数据库。本地如果 `http://127.0.0.1:8765/health` 已经可访问，Playwright 会复用该进程，不会重新执行 `prepare`。管理员默认是 `admin` / `e2e-admin-password`（只存在于冒烟库），可以用 `E2E_ADMIN_CODE`、`E2E_ADMIN_PASSWORD`、`E2E_PORT` 覆盖。
 
@@ -66,7 +78,7 @@ docker compose up --build
 
 默认前端入口：`http://localhost:8080`
 
-Compose 使用与生产相同的 SQLite 文件（`/data/zppz_v2.db`），API、投稿 worker 和 webhook worker 由 Bun 镜像启动，并共用 `zppz-data` 卷。生产 systemd 仍启动 Python。API 与 worker 镜像以用户 `app`（uid/gid `1000`）运行。新建的 `zppz-data` 卷会继承镜像内 `/data` 的属主，因此都可以写入。若这个卷是以前以 root 运行的容器创建的，需要在更新镜像后一次性修正权限：
+Compose 使用与生产相同的 SQLite 文件（`/data/zppz_v2.db`），API、投稿 worker 和 webhook worker 由 Bun 镜像启动，并共用 `zppz-data` 卷。生产 systemd 启动 Bun。API 与 worker 镜像以用户 `app`（uid/gid `1000`）运行。新建的 `zppz-data` 卷会继承镜像内 `/data` 的属主，因此都可以写入。若这个卷是以前以 root 运行的容器创建的，需要在更新镜像后一次性修正权限：
 
 ```bash
 docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:1000 /data
@@ -82,7 +94,7 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:100
 
 验证任务在 `bun run build` 之后会执行 `bun run precompress`（`frontend/scripts/precompress-dist.mjs`），给足够大的 js/css/html/svg/json/wasm/txt/map 等文件写上同级 `.gz`（gzip 级别 9）和 `.br`（Brotli 质量 11）。png、jpg、webp、avif、woff2 等已压缩格式会跳过。部署任务把带这两个旁路文件的 `frontend/dist` 打进发布包；Docker 前端镜像走同一条命令。不要加 zstd。
 
-主机 Nginx 由运维管理。官方镜像只有 `gzip_static`，Brotli 需要单独安装 [ngx_brotli](https://github.com/google/ngx_brotli) 的 `ngx_http_brotli_static_module`。`infra/nginx/default.conf` 只开启 `gzip_static`（Brotli 指令保持注释，避免未装模块时 `nginx -t` 失败）。给线上 HTTPS 站点合并的片段在 `infra/nginx/precompressed.conf.sample`。`gzip_static` / `brotli_static` 只对 Nginx 自己从磁盘读取的文件生效，反代给 uvicorn 不会用到这些旁路文件。部署脚本会把 `frontend/dist` 设成其他用户可读（默认目录 `/opt/zppz/frontend/dist`）。
+主机 Nginx 由运维管理。官方镜像只有 `gzip_static`，Brotli 需要单独安装 [ngx_brotli](https://github.com/google/ngx_brotli) 的 `ngx_http_brotli_static_module`。`infra/nginx/default.conf` 只开启 `gzip_static`（Brotli 指令保持注释，避免未装模块时 `nginx -t` 失败）。给线上 HTTPS 站点合并的片段在 `infra/nginx/precompressed.conf.sample`。`gzip_static` / `brotli_static` 只对 Nginx 自己从磁盘读取的文件生效，反代给后端 API 不会用到这些旁路文件。部署脚本会把 `frontend/dist` 设成其他用户可读（默认目录 `/opt/zppz/frontend/dist`）。
 
 下次带有 `.gz` / `.br` 的发布到位后，运维需要：安装 ngx_brotli（若 `nginx -V` 里还没有该模块）；在现有 TLS 站点打开 `brotli_static on;` 和 `gzip_static on;`，让 `/assets/` 等静态路径直接读 `frontend/dist`；`nginx -t` 通过后 reload。客户端同时接受 `br` 和 `gzip` 时应返回 `Content-Encoding: br`，只接受 gzip 时返回 `gzip`。
 
@@ -94,12 +106,12 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:100
 
 说明：
 
-- `SECRET_KEY`、`ADMIN_SEED_PASSWORD` 为可选项。首次部署时服务器会为 `SECRET_KEY` 自动生成随机值；设置了 `ADMIN_SEED_PASSWORD` 时，`python -m app.prepare` 会创建默认管理员账号。**强烈建议**配置 `SECRET_KEY` 为固定随机值，避免每次重建服务器时密钥漂移。
+- `SECRET_KEY`、`ADMIN_SEED_PASSWORD` 为可选项。首次部署时服务器会为 `SECRET_KEY` 自动生成随机值；设置了 `ADMIN_SEED_PASSWORD` 时，Bun 部署执行的 `bun src/cli/prepare.ts`（本地为 `bun run db:prepare`）会创建默认管理员账号，回滚到 Python 时则由 `python -m app.prepare` 创建。**强烈建议**配置 `SECRET_KEY` 为固定随机值，避免每次重建服务器时密钥漂移。
 - `PREVIEW_ENABLED=true` 时，流水线会要求 `PREVIEW_PUBLIC_BUCKET_NAME`、`PREVIEW_PLAYER_ORIGIN`、`PREVIEW_PUBLIC_ACCESS_KEY_ID`、`PREVIEW_PUBLIC_SECRET_ACCESS_KEY`，并把公开预览播放器发布到 R2。
 
 `SERVER_PIP_INDEX_URL` 建议设为 `https://pypi.tuna.tsinghua.edu.cn/simple`。远程服务器升级 pip 和安装依赖时会先使用该镜像；失败后自动完整重试官方 `https://pypi.org/simple`。GitHub Actions 自身的验证仍使用官方 PyPI 源。前端依赖由 Bun 安装。
 
-`BACKEND_RUNTIME` 决定生产启动哪个后端：`python`（默认，未配置时也是它）或 `bun`。设为 `bun` 后，下一次部署会在 `$DEPLOY_PATH/.deploy` 里安装校验过的固定版本 Bun，安装 `backend-ts` 依赖，并把 Web 和 worker 单元改为 Bun；改回 `python` 再部署一次即可切回。开关只认这个变量，服务器 `.env` 里的同名行会被部署脚本删除。部署或替换 Bun 版本失败时，Web 和 worker 单元会一起恢复到上一版；纯 Python 部署的命令、单元文件和回滚步骤与引入 Bun 之前相同。`SERVER_NPM_REGISTRY_URL` 只在 `bun` 模式下使用，默认 `https://registry.npmmirror.com`，失败后重试 `https://registry.npmjs.org`。切换前请先确认 `backend-ts/PARITY.md` 列出的剩余差异。
+`BACKEND_RUNTIME` 决定生产启动哪个后端：GitHub Actions 部署任务在未配置该变量时默认使用 `bun`（`vars.BACKEND_RUNTIME || 'bun'`）；`scripts/deploy_remote.sh` 单独直接运行且未设置该变量时仍默认 `python`。设为 `python` 再部署一次即可切回保留的 Python 后端。Bun 部署会在 `$DEPLOY_PATH/.deploy` 里安装校验过的固定版本 Bun，安装 `backend-ts` 依赖，并把 Web 和 worker 单元改为 Bun：工作目录为 `$DEPLOY_PATH/backend-ts`（默认 `/opt/zppz/backend-ts`），Web 运行 `bun src/server.ts`，worker 为 `submissionWorker.ts` 和 `webhookWorker.ts`，健康检查访问 `/health`。开关只认这个变量，服务器 `.env` 里的同名行会被部署脚本删除。部署或替换 Bun 版本失败时，Web 和 worker 单元会一起恢复到上一版；纯 Python 部署的命令、单元文件和回滚步骤与引入 Bun 之前相同。`SERVER_NPM_REGISTRY_URL` 只在 `bun` 模式下使用，默认 `https://registry.npmmirror.com`，失败后重试 `https://registry.npmjs.org`。
 
 `OWNER_USER_CODE` 填写网站登录使用的账号 ID（`user_code`），而不是昵称、QQ 号或 GitHub 用户名。目标账号必须已经注册并处于启用状态；配置后，每次部署都会把该账号同步为唯一 Owner，并把原 Owner 保留为管理员。变量为空或未配置时，部署不会修改现有 Owner；变量非空但账号无效时，部署会失败并保留原 Owner。
 
@@ -151,18 +163,34 @@ journalctl -u zppz-web-worker -u zppz-web -g contest_signals
 
 浏览器先获取短期预签名 URL，再把 ZIP、7z 或 RAR 投稿直接 `PUT` 到 R2。后端完成接口会依据 R2 `HEAD` 结果核对大小和 MIME，下载到临时目录后用服务器上的 `7z` 列出并解压压缩包，执行原有压缩包安全校验，然后只保存一份解压后的谱面文件（含 README 等额外成员，并记录压缩包内原始路径和上传文件名）。服务器需要安装 `7z` 以及 RAR 解码支持。Debian/Ubuntu 使用 `7zip` 与 `7zip-rar`，或 `p7zip-full` 与 `p7zip-rar`。Fedora 的 `7zip` 软件包提供 `7z`，但该构建不含 RAR；部署脚本会在 `dnf install 7zip` 之后，若 `7z i` 未列出 rar，再安装带 RAR 的官方 7-Zip 到 `/usr/local/bin/7z`。缺少可用的 `7z` 时解压会直接失败，不会回退到无法处理 RAR 的路径。原始压缩包、单独公开包和预览副本都不会在成功后继续保留。投稿者下载、管理端下载和归档下载会按需生成 ZIP，并尽量保留原始成员名；猜歌阶段的公开下载同样按需生成 ZIP，但成员名统一为 `maidata.txt`、`track.mp3` 等规范化名称。按需生成的 ZIP 会把音频、封面图和视频以 `ZIP_STORED` 原样写入，`maidata.txt`、README 等文本仍使用 `ZIP_DEFLATED`。尚未迁移的 7z/RAR 原包也会按同样规则重建为 ZIP。单文件下载由后端输出该 ZIP；批量下载仍由后端流式组合 ZIP。
 
-已有投稿不会在 `python -m app.prepare` 或部署时自动迁移。确认新版本已上线、并且要处理存量数据时，再手工执行：
+已有投稿不会在 `bun src/cli/prepare.ts`（或 `bun run db:prepare`）或部署时自动迁移。确认新版本已上线、并且要处理存量数据时，再手工执行：
+
+```bash
+cd backend-ts
+bun src/cli/manage.ts migrate-extracted-charts --dry-run
+bun src/cli/manage.ts migrate-extracted-charts
+```
+
+回滚到 Python 后端后对应命令为：
 
 ```bash
 ./.venv/bin/python -m app.manage migrate-extracted-charts --dry-run
 ./.venv/bin/python -m app.manage migrate-extracted-charts
-# Bun 预切换树提供同一命令：
-# cd backend-ts && bun src/cli/manage.ts migrate-extracted-charts --dry-run
 ```
 
 该命令可重复执行。它会先写入并校验解压文件，只有校验通过后才删除对应的原始压缩包、公开包和预览副本。失败或中断时会保留尚未完成迁移的源文件。可用 `--limit` 和 `--event-id` 分批处理。不要在未确认的生产窗口里直接跑全量迁移。
 
 可在服务器应用目录手工验证当前配置：
+
+```bash
+set -a
+. ./.env
+set +a
+cd backend-ts
+bun src/cli/manage.ts storage-check
+```
+
+回滚后的 Python 后端对应命令为：
 
 ```bash
 set -a

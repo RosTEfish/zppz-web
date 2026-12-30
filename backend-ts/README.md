@@ -1,9 +1,11 @@
-# Bun + Elysia backend (pre-cutover)
+# Bun + Elysia backend
 
-This directory is the in-progress replacement for `backend/`. Production still
-starts the Python FastAPI process. Do not set the `BACKEND_RUNTIME` Actions
-variable to `bun` until the differences listed in `PARITY.md` are closed or
-accepted.
+This is the current production backend. Production systemd runs from
+`/opt/zppz/backend-ts` with `BACKEND_RUNTIME=bun`, serving `bun src/server.ts`
+plus the submission and webhook workers (`submissionWorker.ts` and
+`webhookWorker.ts`), and `/health` returns 200. The Python FastAPI backend in
+`backend/` is retained for rollback: set the `BACKEND_RUNTIME` Actions variable
+to `python` and deploy again to switch back.
 
 ```bash
 cd backend-ts
@@ -27,7 +29,9 @@ PYTHONPATH=/path/to/python/deps python3 scripts/compare_backends.py --thumbnails
 The production database is not used.
 
 Local Compose builds this tree for the API and workers. Production deploys
-use `scripts/deploy_remote.sh`, which starts Python unless `BACKEND_RUNTIME=bun`.
+use `scripts/deploy_remote.sh`; the deployment workflow defaults
+`BACKEND_RUNTIME` to `bun` when the Actions variable is unset, while running
+the script directly without `BACKEND_RUNTIME` still defaults to `python`.
 `tests/deploy.test.ts` runs that script against a temporary directory with
 stand-ins for sudo, systemd and Python.
 
