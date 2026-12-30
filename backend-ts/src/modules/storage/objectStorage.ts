@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -12,7 +12,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { getSettings } from "../../core/config.ts";
+import { getSettings, type Settings } from "../../core/config.ts";
 import { contentDisposition } from "./downloads.ts";
 
 export type ObjectInfo = { size: number; contentType: string };
@@ -128,13 +128,14 @@ class LocalObjectStore implements ObjectStore {
   }
 }
 
-class R2ObjectStore implements ObjectStore {
+type R2Settings = Pick<Settings, "r2BucketName" | "r2AccessKeyId" | "r2SecretAccessKey" | "r2AccountId" | "r2Endpoint">;
+
+export class R2ObjectStore implements ObjectStore {
   backend = "r2" as const;
   private client: S3Client;
   private bucket: string;
 
-  constructor() {
-    const settings = getSettings();
+  constructor(settings: R2Settings = getSettings()) {
     if (!settings.r2BucketName || !settings.r2AccessKeyId || !settings.r2SecretAccessKey || !settings.r2AccountId) {
       throw new Error("R2 object storage is not fully configured");
     }
@@ -165,7 +166,7 @@ class R2ObjectStore implements ObjectStore {
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
-        Body: Bun.file(path),
+        Body: createReadStream(path),
         ContentLength: statSync(path).size,
         ContentType: contentType,
         ContentDisposition: contentDispositionHeader ?? undefined,
