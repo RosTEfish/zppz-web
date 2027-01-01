@@ -116,14 +116,16 @@ export async function storePreparedChart(options: {
   const prefix = filesPrefix(options.eventId, options.sourceKind, options.sourceId, version);
   const store = getObjectStore();
   const created: string[] = [];
-  const membersPayload = [];
+  const membersPayload: Array<{ name: string; size: number; key: string }> = [];
   try {
-    for (const [name, path] of Object.entries(options.prepared.members).sort(([a], [b]) => a.localeCompare(b))) {
+    const members = Object.entries(options.prepared.members).sort(([a], [b]) => a.localeCompare(b));
+    await Promise.all(members.map(async ([name, path]) => {
       const key = memberObjectKey(prefix, name);
       await store.putFile(key, path, "application/octet-stream");
       created.push(key);
       membersPayload.push({ name, size: statSync(path).size, key });
-    }
+    }));
+    membersPayload.sort((a, b) => a.name.localeCompare(b.name));
     const publicFiles = options.prepared.parsed.publicFiles.map((item) => ({
       output_name: item.outputName,
       member_name: item.memberName,
