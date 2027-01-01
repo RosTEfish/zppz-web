@@ -485,4 +485,34 @@ describe("v1 API helpers", () => {
       { path: "/api/v1/admin/reset", method: "POST", body: JSON.stringify({ confirmation: "清除全部数据" }) },
     ]);
   });
+
+  it("reports admin chart import upload progress on the multipart request", async () => {
+    vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(1000);
+    const xhrs = installXhr((xhr, body) => {
+      expect(body).toBeInstanceOf(FormData);
+      expect((body as FormData).get("file")).toBeInstanceOf(File);
+      xhr.upload.onprogress?.({ loaded: 1, total: 3, lengthComputable: true } as ProgressEvent);
+      xhr.upload.onprogress?.({ loaded: 3, total: 3, lengthComputable: true } as ProgressEvent);
+      xhr.status = 200;
+      xhr.responseText = JSON.stringify({ archive_id: 9, charts: [{ id: 31, title: "Imported" }] });
+      xhr.onload?.();
+    });
+    const progress = vi.fn();
+
+    const result = await api.importCharts(
+      new File([new Uint8Array([1, 2, 3])], "charts.zip"),
+      { onProgress: progress },
+    );
+
+    expect(result).toMatchObject({ archive_id: 9, charts: [{ id: 31, title: "Imported" }] });
+    expect(xhrs).toHaveLength(1);
+    expect(xhrs[0]).toMatchObject({
+      method: "POST",
+      url: "/api/v1/admin/guess-game/charts/import",
+      withCredentials: true,
+    });
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", percent: expect.any(Number) }));
+    expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", percent: 100, loaded: 3 }));
+    expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "confirming", percent: 100, loaded: 3 }));
+  });
 });

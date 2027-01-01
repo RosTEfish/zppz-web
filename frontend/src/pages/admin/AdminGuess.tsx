@@ -5,6 +5,7 @@ import { Check, FileArchive, Pencil, RefreshCw, Save as SaveIcon, Trash2 } from 
 import { api, type AuthorCandidateAdmin, type GuessChartRead, type LoveVoteBucket } from "../../api/v1";
 import { type ApiResource, ResourceState, useApiResource } from "../../components/PagePrimitives";
 import { queryKeys } from "../../api/queryKeys";
+import { useChartImportDialog } from "../../components/SubmissionUploadDialog";
 import { BatchDeleteDialog } from "./AdminShared";
 import { useConfirm } from "material-ui-confirm";
 import { Controller, useForm } from "react-hook-form";
@@ -45,6 +46,11 @@ export default function AdminGuess() {
   const [summary, setSummary] = useState("");
   const [error, setError] = useState("");
   const [savingBuckets, setSavingBuckets] = useState<Set<number>>(new Set());
+  const importDialog = useChartImportDialog<{ archive_id: number; charts: GuessChartRead[] }>((result) => {
+    setSummary(`已新增 ${result.charts.length} 张谱面`);
+    setSelected(new Set());
+    void Promise.all([charts.reload(), issues.reload()]);
+  });
   async function saveBucket(chart: GuessChartRead, override: LoveVoteBucket | null) {
     if ((chart.love_vote_bucket_override ?? null) === override) return;
     setSavingBuckets((current) => new Set(current).add(chart.id));
@@ -59,7 +65,7 @@ export default function AdminGuess() {
       setSavingBuckets((current) => { const next = new Set(current); next.delete(chart.id); return next; });
     }
   }
-  async function importArchive(file?: File) { if (!file) return; try { const result = await api.importCharts(file); setSummary(`已新增 ${result.charts.length} 张谱面`); setSelected(new Set()); await Promise.all([charts.reload(), issues.reload()]); } catch (err) { setError(err instanceof Error ? err.message : "导入失败"); } }
+  async function importArchive(file?: File) { if (!file) return; setError(""); await importDialog.start(file, (options) => api.importCharts(file, options)); }
   async function parseAll() { try { const result = await api.parseSubmissions(); setSummary(`扫描 ${result.scanned}，新增 ${result.created}，更新 ${result.updated}，删除 ${result.deleted}，问题 ${result.issues}`); setSelected(new Set()); await Promise.all([charts.reload(), issues.reload()]); } catch (err) { setError(err instanceof Error ? err.message : "解析失败"); } }
   async function remove(chart: GuessChartRead) { const result = await confirm({ title: "删除谱面", description: `确认删除《${chart.title}》${chart.level}？此操作不可撤销。`, confirmationButtonProps: { color: "error" } }); if (!result.confirmed) return; try { await api.deleteChart(chart.id); setSelected((current) => { const next = new Set(current); next.delete(chart.id); return next; }); charts.updateData((items) => items.filter((item) => item.id !== chart.id)); } catch (err) { setError(err instanceof Error ? err.message : "删除失败"); } }
   async function removeSelected() { setDeleting(true); setError(""); try { const result = await api.batchDeleteAdminCharts([...selected]); setSummary(result.message); charts.updateData((items) => items.filter((item) => !selected.has(item.id))); setSelected(new Set()); setDeleteOpen(false); await issues.reload(); } catch (err) { setError(err instanceof Error ? err.message : "批量删除失败"); setDeleteOpen(false); } finally { setDeleting(false); } }
@@ -83,6 +89,7 @@ export default function AdminGuess() {
     {issues.data?.length ? <Paper variant="outlined" sx={{ p: 2 }}><Typography variant="h3" sx={{ mb: 1.5 }}>解析问题</Typography><Stack spacing={1}>{issues.data.map((issue) => <Alert key={issue.id} severity="warning"><strong>{issue.file_name || issue.source_type}</strong>：{issue.message}</Alert>)}</Stack></Paper> : null}
     <ChartEditDialog chart={editing} onClose={() => setEditing(null)} onSaved={(updated) => { charts.updateData((items) => items.map((item) => item.id === updated.id ? updated : item)); setEditing(null); }} />
     <BatchDeleteDialog open={deleteOpen} count={selected.size} label="张谱面" busy={deleting} onClose={() => setDeleteOpen(false)} onConfirm={() => void removeSelected()} />
+    {importDialog.dialog}
   </Stack>;
 }
 

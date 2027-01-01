@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ConfirmProvider } from "material-ui-confirm";
 import { SWRConfig } from "swr";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockApi } from "../../testServer";
 import AdminGuess from "./AdminGuess";
 
@@ -34,7 +34,10 @@ const chart = {
 };
 
 describe("AdminGuess", () => {
-  afterEach(() => cleanup());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
 
   it("saves a manual true-love bucket for one chart", async () => {
     const updates: unknown[] = [];
@@ -69,5 +72,61 @@ describe("AdminGuess", () => {
     })]));
     expect(await screen.findByText("已更新《低难度谱面》13+ 的真爱票分类")).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "真爱票分类 低难度谱面 13+" })).toHaveTextContent("14 及以上");
+  });
+
+  it("shows chart import upload progress while the archive is uploading", async () => {
+    let finishUpload: (() => void) | undefined;
+    const uploadGate = new Promise<void>((resolve) => { finishUpload = resolve; });
+    vi.stubGlobal("XMLHttpRequest", class {
+      method = "";
+      url = "";
+      status = 0;
+      responseText = "";
+      withCredentials = false;
+      upload = { onprogress: null as ((event: ProgressEvent) => void) | null };
+      onerror: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      onload: (() => void) | null = null;
+      open(method: string, url: string) { this.method = method; this.url = url; }
+      setRequestHeader() {}
+      abort() { this.onabort?.(); }
+      send() {
+        this.upload.onprogress?.({ loaded: 1, total: 4, lengthComputable: true } as ProgressEvent);
+        void uploadGate.then(() => {
+          this.upload.onprogress?.({ loaded: 4, total: 4, lengthComputable: true } as ProgressEvent);
+          this.status = 200;
+          this.responseText = JSON.stringify({ archive_id: 4, charts: [{ ...chart, id: 44, title: "新导入谱面" }] });
+          this.onload?.();
+        });
+      }
+    });
+    mockApi((url) => {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/admin/guess-game/charts")) return json([chart]);
+      if (path.endsWith("/admin/guess-game/import-issues")) return json([]);
+      if (path.endsWith("/admin/guess-game/author-candidates")) return json([]);
+      return json({ detail: "not found" }, 404);
+    });
+
+    render(
+      <SWRConfig value={{ provider: () => new Map(), shouldRetryOnError: false }}>
+        <ConfirmProvider><AdminGuess /></ConfirmProvider>
+      </SWRConfig>,
+    );
+
+    expect(await screen.findByText("低难度谱面")).toBeInTheDocument();
+    const input = document.querySelector('input[type="file"][accept=".zip,.7z,.rar"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(["zip-bytes"], "import.zip", { type: "application/zip" })] } });
+
+    expect(await screen.findByText("上传谱面压缩包")).toBeInTheDocument();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "谱面上传进度" })).toBeInTheDocument();
+    expect(await screen.findByText("25%")).toBeInTheDocument();
+
+    finishUpload?.();
+    expect(await screen.findByText("谱面导入成功")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "知道了" }));
+    expect(await screen.findByText("已新增 1 张谱面")).toBeInTheDocument();
   });
 });

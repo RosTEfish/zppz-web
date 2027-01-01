@@ -27,10 +27,11 @@ export function DomainEventsProvider({ children }: { children: ReactNode }) {
     const followUps = new Set<number>();
 
     const revalidate = (filter: (key: unknown) => boolean) => {
-      void mutate(filter, undefined, { revalidate: true });
+      // Keep cached data while revalidating so guarded pages do not unmount.
+      void mutate(filter);
       const followUp = window.setTimeout(() => {
         followUps.delete(followUp);
-        if (!stopped) void mutate(filter, undefined, { revalidate: true });
+        if (!stopped) void mutate(filter);
       }, DEDUPE_FOLLOW_UP_MS);
       followUps.add(followUp);
     };
