@@ -7,7 +7,7 @@ import { ApiError } from "../../core/errors.ts";
 import { utcNowSqlite } from "../../core/time.ts";
 import { allRows, getRow, transaction, type Row } from "../../db/client.ts";
 import { deleteCoverPaths, ensureCoverThumbnail } from "../assets/sync.ts";
-import { deletePreviewBundle, ensurePreviewBundle } from "../preview/service.ts";
+import { deletePreviewBundle, preparePreviewManifest } from "../preview/service.ts";
 import { recordSources } from "../realtime/outbox.ts";
 import { drainStorageDeletions, enqueueChartStorageDeletion, enqueueStorageDeletion, extractedObjectKeys, isExtractedStorage, prepareStoredChart, storePreparedChart, writeChartZip } from "../storage/chartStorage.ts";
 import { getObjectStore } from "../storage/objectStorage.ts";
@@ -317,7 +317,9 @@ export async function importAdminArchive(db: Database, eventId: number, uploader
       recordSources(db, "guess.state", ["GuessChart"]);
     });
     if (settings.previewEnabled) {
-      await ensurePreviewBundle(db, { eventId, sourceType: "admin_archive", sourceId: id, sourceStoragePath: storagePath, force: true });
+      // Build preview after the import response so ESA's 30s origin timeout
+      // does not hide a chart that is already stored.
+      preparePreviewManifest(db, { eventId, sourceType: "admin_archive", sourceId: id, sourceStoragePath: storagePath, force: true });
     }
     return id;
   } catch (error) {

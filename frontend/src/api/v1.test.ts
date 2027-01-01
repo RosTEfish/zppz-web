@@ -487,6 +487,7 @@ describe("v1 API helpers", () => {
   });
 
   it("reports admin chart import upload progress on the multipart request", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } })));
     vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValueOnce(1000);
     const xhrs = installXhr((xhr, body) => {
       expect(body).toBeInstanceOf(FormData);
@@ -514,5 +515,44 @@ describe("v1 API helpers", () => {
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", percent: expect.any(Number) }));
     expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "uploading", percent: 100, loaded: 3 }));
     expect(progress).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "confirming", percent: 100, loaded: 3 }));
+  });
+
+  it("recovers an admin chart import when the gateway returns an empty 524", async () => {
+    let chartReads = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/admin/guess-game/charts")) {
+        chartReads += 1;
+        const charts = chartReads === 1
+          ? [{ id: 1, title: "Existing" }]
+          : [{ id: 1, title: "Existing" }, { id: 71, title: "护花使者", source_submission_id: 9 }];
+        return new Response(JSON.stringify(charts), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response(JSON.stringify({ detail: "not found" }), { status: 404, headers: { "content-type": "application/json" } });
+    }));
+    installXhr((xhr) => {
+      xhr.status = 524;
+      xhr.responseText = "";
+      xhr.onload?.();
+    });
+
+    const result = await api.importCharts(new File([new Uint8Array([1, 2, 3])], "charts.zip"));
+
+    expect(result).toMatchObject({ archive_id: 9, charts: [{ id: 71, title: "护花使者" }] });
+    expect(chartReads).toBe(2);
+  });
+
+  it("keeps the HTTP status when an admin chart import fails with an empty body", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), { status: 200, headers: { "content-type": "application/json" } })));
+    installXhr((xhr) => {
+      xhr.status = 524;
+      xhr.responseText = "";
+      xhr.onload?.();
+    });
+    vi.useFakeTimers();
+    const pending = api.importCharts(new File([new Uint8Array([1, 2, 3])], "charts.zip"));
+    const expectation = expect(pending).rejects.toMatchObject({ message: "请求失败（HTTP 524）", status: 524 });
+    await vi.runAllTimersAsync();
+    await expectation;
   });
 });

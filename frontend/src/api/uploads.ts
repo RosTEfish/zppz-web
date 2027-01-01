@@ -201,6 +201,37 @@ function readXhrPayload(xhr: XMLHttpRequest): unknown {
   }
 }
 
+type AdminChartListItem = { id: number; source_submission_id?: number | null };
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function timeoutLikeImportError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false;
+  return error.status >= 500 || error.message === "请求失败" || error.message.startsWith("请求失败（HTTP ");
+}
+
+/** ESA may return an empty 524 while the origin is still finishing the import. */
+async function recoverImportedCharts<T>(beforeIds: Set<number> | null): Promise<T | null> {
+  if (!beforeIds) return null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (attempt > 0) await sleep(1000);
+    try {
+      const charts = await apiRequest<AdminChartListItem[]>("/admin/guess-game/charts", { cache: "no-store" });
+      const added = charts.filter((chart) => !beforeIds.has(chart.id));
+      if (added.length) {
+        return { archive_id: Number(added[0]?.source_submission_id ?? 0), charts: added } as T;
+      }
+    } catch {
+      // Keep polling: the import response may have been cut while origin is still writing.
+    }
+  }
+  return null;
+}
+
 /** Multipart admin chart import. Uses XHR so the browser can report upload progress. */
 export async function importAdminCharts<T>(
   file: File,
@@ -216,45 +247,62 @@ export async function importAdminCharts<T>(
     bytesPerSecond: 0,
     etaSeconds: null,
   });
+  let beforeIds: Set<number> | null = null;
+  try {
+    const before = await apiRequest<AdminChartListItem[]>("/admin/guess-game/charts", { cache: "no-store" });
+    beforeIds = new Set(before.map((chart) => chart.id));
+  } catch {
+    beforeIds = null;
+  }
   const form = new FormData();
   form.set("file", file);
-  return new Promise((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    const samples: Array<{ at: number; loaded: number }> = [];
-    const lastUiUpdate = { value: 0 };
-    let settled = false;
-    const finish = (callback: () => void) => {
-      if (settled) return;
-      settled = true;
-      options.signal?.removeEventListener("abort", abort);
-      callback();
-    };
-    const abort = () => {
-      xhr.abort();
-      finish(() => reject(abortedUploadError()));
-    };
-    xhr.open("POST", `${API_PREFIX}/admin/guess-game/charts/import`, true);
-    xhr.timeout = 30 * 60 * 1000;
-    xhr.withCredentials = true;
-    xhr.upload.onprogress = (event) => reportUploadProgress(file, options, samples, lastUiUpdate, event);
-    xhr.upload.onload = () => options.onProgress?.(confirmingProgress(file));
-    xhr.onerror = () => finish(() => reject(new Error("谱面上传网络中断，请检查网络后重试")));
-    xhr.ontimeout = () => finish(() => reject(new Error("谱面上传超时，请重新上传")));
-    xhr.onabort = () => finish(() => reject(abortedUploadError()));
-    xhr.onload = () => finish(() => {
-      const payload = readXhrPayload(xhr);
-      if (xhr.status >= 200 && xhr.status < 300) {
-        options.onProgress?.(confirmingProgress(file));
-        resolve(payload as T);
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const samples: Array<{ at: number; loaded: number }> = [];
+      const lastUiUpdate = { value: 0 };
+      let settled = false;
+      const finish = (callback: () => void) => {
+        if (settled) return;
+        settled = true;
+        options.signal?.removeEventListener("abort", abort);
+        callback();
+      };
+      const abort = () => {
+        xhr.abort();
+        finish(() => reject(abortedUploadError()));
+      };
+      xhr.open("POST", `${API_PREFIX}/admin/guess-game/charts/import`, true);
+      xhr.timeout = 30 * 60 * 1000;
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = (event) => reportUploadProgress(file, options, samples, lastUiUpdate, event);
+      xhr.upload.onload = () => options.onProgress?.(confirmingProgress(file));
+      xhr.onerror = () => finish(() => reject(new Error("谱面上传网络中断，请检查网络后重试")));
+      xhr.ontimeout = () => finish(() => reject(new Error("谱面上传超时，请重新上传")));
+      xhr.onabort = () => finish(() => reject(abortedUploadError()));
+      xhr.onload = () => finish(() => {
+        const payload = readXhrPayload(xhr);
+        if (xhr.status >= 200 && xhr.status < 300) {
+          options.onProgress?.(confirmingProgress(file));
+          resolve(payload as T);
+          return;
+        }
+        const message = errorMessage(payload);
+        reject(new ApiError(message === "请求失败" ? `请求失败（HTTP ${xhr.status}）` : message, xhr.status, payload));
+      });
+      if (options.signal?.aborted) {
+        abort();
         return;
       }
-      reject(new ApiError(errorMessage(payload), xhr.status, payload));
+      options.signal?.addEventListener("abort", abort, { once: true });
+      xhr.send(form);
     });
-    if (options.signal?.aborted) {
-      abort();
-      return;
+  } catch (error) {
+    if (timeoutLikeImportError(error)) {
+      options.onProgress?.(confirmingProgress(file));
+      const recovered = await recoverImportedCharts<T>(beforeIds);
+      if (recovered) return recovered;
     }
-    options.signal?.addEventListener("abort", abort, { once: true });
-    xhr.send(form);
-  });
+    throw error;
+  }
 }
