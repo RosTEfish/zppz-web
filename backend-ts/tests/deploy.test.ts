@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
-/** Runs the real deployment script against a throwaway directory, with stand-ins for sudo, systemd and Python. */
+/** Runs the real deployment script against a throwaway directory, with stand-ins for sudo and systemd. */
 const REPO = join(import.meta.dir, "..", "..");
 const STUBS = join(import.meta.dir, "deploy-stubs");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "zppz-deploy-")));
@@ -17,59 +17,6 @@ ExecStart=/usr/bin/env python3 ${app}/old_server.py ${port}
 const OLD_WORKER_UNIT = (app: string) => `[Service]
 WorkingDirectory=${app}
 ExecStart=/usr/bin/env sleep 601
-`;
-const account = userInfo().username;
-const group = Bun.spawnSync(["id", "-gn"]).stdout.toString().trim();
-const PYTHON_WEB_UNIT = (
-  app: string,
-  port: number,
-  start = `${app}/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port ${port} --workers 1 --no-proxy-headers`,
-) => `[Unit]
-Description=ZPPZ Web
-After=network.target
-
-[Service]
-Type=simple
-User=${account}
-Group=${group}
-WorkingDirectory=${app}/backend
-EnvironmentFile=-${app}/.env
-Environment=PORT=${port}
-Environment=DATA_DIR=${app}/data
-Environment=ZPPZ_PYTHON_BIN=${app}/.venv/bin/python
-Environment=ZPPZ_APP_PORT=${port}
-Environment=ZPPZ_WEB_CONCURRENCY=1
-ExecStart=${start}
-KillMode=control-group
-TimeoutStopSec=30
-Restart=always
-RestartSec=5
-
-[Install]
-WantedBy=multi-user.target
-`;
-const PYTHON_WORKER_UNIT = (app: string) => `[Unit]
-Description=ZPPZ Submission and Webhook Workers
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=${account}
-Group=${group}
-WorkingDirectory=${app}/backend
-EnvironmentFile=-${app}/.env
-Environment=DATA_DIR=${app}/data
-ExecStart=${app}/.venv/bin/python -m app.worker_supervisor
-Nice=10
-IOSchedulingClass=best-effort
-IOSchedulingPriority=7
-Restart=always
-RestartSec=5
-TimeoutStopSec=30
-
-[Install]
-WantedBy=multi-user.target
 `;
 const OLD_SERVER = `import http.server, sys
 class Health(http.server.BaseHTTPRequestHandler):
@@ -98,7 +45,6 @@ class Host {
       DEPLOY_PATH: this.app,
       APP_PORT: String(this.port),
       SYSTEMD_UNIT_DIR: this.units,
-      PYTHON_BIN: join(STUBS, "python"),
       SERVER_NPM_REGISTRY_URL: "https://registry.npmjs.org",
       BUN_INSTALL_CACHE_DIR: process.env.BUN_INSTALL_CACHE_DIR ?? join(homedir(), ".bun", "install", "cache"),
     };
@@ -182,7 +128,7 @@ let brokenRelease = "";
 beforeAll(async () => {
   const stage = join(root, "stage");
   mkdirSync(stage);
-  for (const path of ["backend", "backend-ts", "banlist", "scripts", "shared"]) {
+  for (const path of ["backend-ts", "banlist", "scripts", "shared"]) {
     cpSync(join(REPO, path), join(stage, path), {
       recursive: true,
       filter: (source) => !/\/(node_modules|__pycache__|\.venv|tests)$|\.db$/.test(source),
@@ -195,7 +141,6 @@ beforeAll(async () => {
   };
   release = await pack("release.tar.gz");
   writeFileSync(join(stage, "backend-ts", "src", "server.ts"), 'console.error("this release cannot start");\nprocess.exit(1);\n');
-  writeFileSync(join(stage, "backend", "app", "main.py"), 'raise SystemExit("this release cannot start")\n');
   brokenRelease = await pack("broken.tar.gz");
   chmodSync(root, 0o755);
 }, 60_000);
@@ -263,99 +208,20 @@ describe("deployment", () => {
     expect(host.processes("bun src/workers/webhookWorker")).toBe(1);
   }, 120_000);
 
-  test("the default runtime is Python and needs no Bun", async () => {
-    const host = new Host("python");
+  test("the default runtime is Bun, and Python is rejected", async () => {
+    const host = new Host("default-bun");
+    host.provideBun();
     await host.startOldRelease(true);
     const run = await host.deploy(release);
     expect(run.output).toContain("health check passed");
     expect(run.status).toBe(0);
-    expect(await host.health()).toBe("python");
-    expect(host.unit("zppz-web")).toBe(PYTHON_WEB_UNIT(host.app, host.port));
-    expect(host.unit("zppz-web-worker")).toBe(PYTHON_WORKER_UNIT(host.app));
-    expect(existsSync(join(host.app, ".deploy", "bun-1.5.0"))).toBe(false);
-    expect(existsSync(join(host.app, "backend-ts", "node_modules"))).toBe(false);
-
-    const invalid = await host.deploy(release, { BACKEND_RUNTIME: "node" });
-    expect(invalid.status).not.toBe(0);
-    expect(invalid.output).toContain("BACKEND_RUNTIME must be python or bun.");
-    expect(await host.health()).toBe("python");
-  }, 120_000);
-
-  // The commands and unit files below are those of the script before it knew Bun.
-  // Production runs Python until the cutover, so they must not change.
-  test("a Python deployment with a worker unit runs the same commands as before Bun support", async () => {
-    const host = new Host("python-separate");
-    await host.startOldRelease(true);
-    const failed = await host.deploy(brokenRelease, { SERVER_NPM_REGISTRY_URL: "unused" });
-    expect(failed.status).not.toBe(0);
-    expect(failed.output).toContain("this release cannot start");
-    const activate = [
-      "stop zppz-web-worker",
-      "stop zppz-web",
-      "tee zppz-web-worker.service",
-      "tee zppz-web.service",
-      "daemon-reload",
-      "enable zppz-web",
-      "enable zppz-web-worker",
-      "restart zppz-web-worker",
-      "restart zppz-web",
-    ];
-    expect(host.takeCommands()).toEqual([...activate, "tee zppz-web.service", "daemon-reload", "restart zppz-web", "restart zppz-web-worker"]);
-    expect(await host.health()).toBe("old release");
-    expect(host.unit("zppz-web")).toBe(OLD_WEB_UNIT(host.app, host.port));
-    expect(host.unit("zppz-web-worker")).toBe(PYTHON_WORKER_UNIT(host.app));
-
-    expect((await host.deploy(release)).status).toBe(0);
-    expect(host.takeCommands()).toEqual([...activate, "--no-pager --full status zppz-web", "--no-pager --full status zppz-web-worker"]);
-    expect(host.unit("zppz-web")).toBe(PYTHON_WEB_UNIT(host.app, host.port));
-  }, 120_000);
-
-  test("a Python deployment without a worker unit runs the same commands as before Bun support", async () => {
-    const host = new Host("python-combined");
-    await host.startOldRelease(false);
-    expect((await host.deploy(brokenRelease)).status).not.toBe(0);
-    const activate = ["tee zppz-web.service", "daemon-reload", "enable zppz-web"];
-    expect(host.takeCommands()).toEqual([
-      "stop zppz-web",
-      "tee zppz-web-worker.service",
-      ...activate,
-      "enable zppz-web-worker",
-      "restart zppz-web-worker",
-      "restart zppz-web",
-      "tee zppz-web.service",
-      "daemon-reload",
-      "restart zppz-web",
-      "disable --now zppz-web-worker",
-    ]);
-    expect(await host.health()).toBe("old release");
-
-    // The unit left by the failed deployment is reused by the next one.
-    expect((await host.deploy(release)).status).toBe(0);
-    expect(host.takeCommands().slice(0, 3)).toEqual(["stop zppz-web-worker", "stop zppz-web", "tee zppz-web-worker.service"]);
-
-    for (const name of ["zppz-web", "zppz-web-worker"]) await host.systemctl("stop", name);
-
-    const denied = new Host("python-denied");
-    await denied.startOldRelease(false);
-    expect((await denied.deploy(release, { DENY_UNIT: "zppz-web-worker.service" })).status).toBe(0);
-    expect(denied.takeCommands()).toEqual(["stop zppz-web", "tee zppz-web-worker.service", ...activate, "restart zppz-web", "--no-pager --full status zppz-web"]);
-    expect(denied.unit("zppz-web")).toBe(PYTHON_WEB_UNIT(denied.app, denied.port, `/bin/bash ${denied.app}/scripts/run_web_with_worker.sh`));
-  }, 120_000);
-
-  test("a failed Python release restores a Bun release and its worker unit", async () => {
-    const host = new Host("back-to-python");
-    host.provideBun();
-    await host.startOldRelease(true);
-    expect((await host.deploy(release, { BACKEND_RUNTIME: "bun" })).status).toBe(0);
-
-    expect((await host.deploy(brokenRelease)).status).not.toBe(0);
     expect(JSON.parse(await host.health())).toEqual({ status: "ok" });
     expect(host.unit("zppz-web")).toContain("src/server.ts\n");
     expect(host.unit("zppz-web-worker")).toContain("src/workers/supervisor.ts\n");
 
-    expect((await host.deploy(release)).status).toBe(0);
-    expect(await host.health()).toBe("python");
-    expect(host.unit("zppz-web")).toBe(PYTHON_WEB_UNIT(host.app, host.port));
-    expect(host.processes("bun src/")).toBe(0);
+    const invalid = await host.deploy(release, { BACKEND_RUNTIME: "python" });
+    expect(invalid.status).not.toBe(0);
+    expect(invalid.output).toContain("BACKEND_RUNTIME must be bun.");
+    expect(JSON.parse(await host.health())).toEqual({ status: "ok" });
   }, 120_000);
 });

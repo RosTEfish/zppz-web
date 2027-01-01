@@ -1,2 +1,0 @@
-"""Song pool module."""
-

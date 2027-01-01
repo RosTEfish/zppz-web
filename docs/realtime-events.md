@@ -57,7 +57,7 @@ location = /api/v1/events {
 }
 ```
 
-`proxy_pass` 改成实际的上游即可。改完后重载 Nginx，不需要单独的发布步骤；应用侧的表由 `python -m app.prepare` 里的 Alembic 迁移 `0021_domain_events` 创建。
+`proxy_pass` 改成实际的上游即可。改完后重载 Nginx，不需要单独的发布步骤；应用侧的表由 `bun src/cli/prepare.ts` 里的 SQL 迁移 `0021_domain_events` 创建。
 
 本地没有这层反代时（Vite 把 `/api` 转到 8000，或浏览器直连 API），不需要改 Nginx。
 

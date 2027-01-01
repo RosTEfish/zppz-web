@@ -36,13 +36,6 @@ jobs:
           bash -n scripts/run_web_with_worker.sh
           shellcheck scripts/deploy_remote.sh scripts/run_web_with_worker.sh
 
-      - name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: backend/requirements-dev.txt
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
@@ -55,10 +48,6 @@ jobs:
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y p7zip-full p7zip-rar
           command -v 7z
           7z i | grep -qi rar
-
-      - name: Install backend dependencies
-        working-directory: backend
-        run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
 
       - name: Install Bun backend dependencies
         working-directory: backend-ts
@@ -137,24 +126,6 @@ jobs:
         working-directory: frontend
         run: bun run precompress
 
-      - name: Verify backend
-        working-directory: backend
-        run: |
-          python -m ruff check app tests alembic
-          # Line-coverage floor is tool.coverage.report.fail_under in backend/pyproject.toml.
-          python -m pytest -q --cov=app --cov-report=term-missing:skip-covered
-
-      - name: Verify deployment preparation
-        working-directory: backend
-        env:
-          DATA_DIR: ${{ runner.temp }}/zppz-verify-data
-          DATABASE_URL: sqlite:///${{ runner.temp }}/zppz-verify.db
-        run: |
-          set -euo pipefail
-          python -m app.prepare
-          python -m app.prepare
-          python -m alembic current
-
       - name: Verify Bun backend
         working-directory: backend-ts
         env:
@@ -204,9 +175,6 @@ jobs:
       SERVICE_NAME: ${{ vars.DEPLOY_SERVICE_NAME || 'zppz-web' }}
       APP_PORT: ${{ vars.APP_PORT || '8000' }}
       KEEP_RELEASES: ${{ vars.KEEP_RELEASES || '5' }}
-      SERVER_PIP_INDEX_URL: ${{ vars.SERVER_PIP_INDEX_URL || 'https://pypi.tuna.tsinghua.edu.cn/simple' }}
-      # python or bun. When unset, the deployment starts Bun.
-      BACKEND_RUNTIME: ${{ vars.BACKEND_RUNTIME || 'bun' }}
       SERVER_NPM_REGISTRY_URL: ${{ vars.SERVER_NPM_REGISTRY_URL || 'https://registry.npmmirror.com' }}
       R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
       R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
@@ -239,16 +207,8 @@ jobs:
               missing=1
             fi
           done
-          if [[ ! "$SERVER_PIP_INDEX_URL" =~ ^https://[A-Za-z0-9._~:/-]+$ ]]; then
-            echo "::error::SERVER_PIP_INDEX_URL must be a plain HTTPS package-index URL."
-            missing=1
-          fi
           if [[ ! "$SERVER_NPM_REGISTRY_URL" =~ ^https://[A-Za-z0-9._~:/-]+$ ]]; then
             echo "::error::SERVER_NPM_REGISTRY_URL must be a plain HTTPS registry URL."
-            missing=1
-          fi
-          if [ "$BACKEND_RUNTIME" != "python" ] && [ "$BACKEND_RUNTIME" != "bun" ]; then
-            echo "::error::BACKEND_RUNTIME must be python or bun."
             missing=1
           fi
           for name in R2_ACCOUNT_ID R2_BUCKET_NAME R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY WEBHOOK_SIGNING_MASTER_KEY; do
@@ -408,7 +368,7 @@ jobs:
       - name: Prepare release archive
         run: |
           set -euo pipefail
-          test -f backend/requirements.txt
+          test -f backend-ts/package.json
           test -f backend-ts/bun.lock
           test -x backend/bin/zppz-chart-validate
           test -f frontend/dist/robots.txt
@@ -483,7 +443,7 @@ jobs:
           ssh -o StrictHostKeyChecking=accept-new \
             -o ServerAliveInterval=30 -o ServerAliveCountMax=20 -o TCPKeepAlive=yes \
             -i ~/.ssh/deploy_key -p "$DEPLOY_PORT" "$DEPLOY_USER@$DEPLOY_HOST" \
-            "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_NAME='$RELEASE_NAME' SERVICE_NAME='$SERVICE_NAME' APP_PORT='$APP_PORT' KEEP_RELEASES='$KEEP_RELEASES' SERVER_PIP_INDEX_URL='$SERVER_PIP_INDEX_URL' BACKEND_RUNTIME='$BACKEND_RUNTIME' SERVER_NPM_REGISTRY_URL='$SERVER_NPM_REGISTRY_URL' STORAGE_CONFIG_PATH='$DEPLOY_PATH/.deploy/incoming/${RELEASE_NAME}.storage.env' OWNER_USER_CODE_B64='$OWNER_USER_CODE_B64' bash -s" \
+            "DEPLOY_PATH='$DEPLOY_PATH' RELEASE_NAME='$RELEASE_NAME' SERVICE_NAME='$SERVICE_NAME' APP_PORT='$APP_PORT' KEEP_RELEASES='$KEEP_RELEASES' BACKEND_RUNTIME=bun SERVER_NPM_REGISTRY_URL='$SERVER_NPM_REGISTRY_URL' STORAGE_CONFIG_PATH='$DEPLOY_PATH/.deploy/incoming/${RELEASE_NAME}.storage.env' OWNER_USER_CODE_B64='$OWNER_USER_CODE_B64' bash -s" \
             < scripts/deploy_remote.sh
 
       - name: Remove temporary credential files

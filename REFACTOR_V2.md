@@ -1,6 +1,6 @@
 # ZPPZ V2 重构说明
 
-新版实现放在 `backend/`、`frontend/` 和 `infra/` 中，后端入口为 FastAPI。
+当前实现放在 `backend-ts/`、`frontend/` 和 `infra/` 中，后端入口为 Bun + Elysia。`backend/bin/` 只保留 CI 构建的 Rust 谱面校验器。
 
 ## 本地 Docker 启动
 
@@ -17,16 +17,16 @@ docker compose up --build
 默认管理员由环境变量控制（见 `.env.example`）：
 
 - 账号 ID：`ADMIN_SEED_CODE`，默认 `admin`
-- 密码：`ADMIN_SEED_PASSWORD`（本地/部署时显式设置；未设置时 `python -m app.prepare` 不会创建默认管理员）
+- 密码：`ADMIN_SEED_PASSWORD`（本地/部署时显式设置；未设置时 `bun src/cli/prepare.ts` 不会创建默认管理员）
 
 上线前必须为 `SECRET_KEY`、`WEBHOOK_SIGNING_MASTER_KEY`、`ADMIN_SEED_PASSWORD` 设置独立的高强度随机值。
 
 ## 架构
 
-- `backend/app/main.py`：FastAPI 入口，统一挂载 `/api/v1/*`。
-- `backend/app/models.py`：SQLAlchemy 2 数据模型。
-- `backend/app/modules/*`：按业务域拆分路由和服务。
-- `frontend/src/App.tsx`：新版 React 工作台入口。
+- `backend-ts/src/server.ts`：Bun 入口，统一挂载 `/api/v1/*`。
+- `backend-ts/migrations/`：SQL 迁移。
+- `backend-ts/src/modules/*`：按业务域拆分路由和服务。
+- `frontend/src/App.tsx`：React 工作台入口。
 - `frontend/src/api/v1.ts`：前端 typed API client。
 - `infra/nginx/default.conf`：前端静态文件和 API 反向代理。
 
@@ -80,13 +80,8 @@ cd frontend
 bun run lint
 bun run test
 bun run build
-```
 
-后端在有 Python 的环境中执行：
-
-```bash
-cd backend
-pip install -r requirements.txt
-pytest
-alembic check
+cd ../backend-ts
+bunx tsc --noEmit
+bun test
 ```
