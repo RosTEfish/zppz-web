@@ -58,16 +58,13 @@ over handwritten copies of those strings.
 - `domain_events` keeps the newest 2,000 rows. The submission worker prunes it every minute; Python prunes it from open event streams.
 - Event streams end when the client disconnects, the session expires or the account is deactivated.
 
-## Live Python/Bun comparison
+## Recorded Python/Bun comparison
 
-`scripts/compare_backends.py` reruns the local comparison. It prepares a fresh
-SQLite database, copies it, and compares Python with Bun. `--self-check`
-compares two Python instances. `--media-only` compares audio duration and
-maidata formatting on local fixtures. `--thumbnails-only` compares cover
-thumbnails, including CMYK JPEG and the pixel limit. The production database
-is not copied.
+These notes are the recorded results from the earlier local comparison against
+the Python backend. The comparison script is gone with that backend. The
+production database was not copied.
 
-A rerun on this tree matched Python for the HTTP write sequence, the database
+A rerun on that tree matched Python for the HTTP write sequence, the database
 snapshot, CBR/VBR MP3, Vorbis and Opus Ogg, truncated and damaged audio, and
 the maidata cases in that script, including GBK and Shift_JIS.
 
