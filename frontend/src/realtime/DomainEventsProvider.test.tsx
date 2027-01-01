@@ -81,6 +81,8 @@ describe("DomainEventsProvider", () => {
         payload: { jobs: [{ id: "job-1", status: "completed", stage: "complete" }] },
       });
     });
+    expect(screen.getByText("loaded-1")).toBeInTheDocument();
+    expect(screen.queryByText("loading")).not.toBeInTheDocument();
     expect(await screen.findByText("loaded-2")).toBeInTheDocument();
 
     vi.useFakeTimers();

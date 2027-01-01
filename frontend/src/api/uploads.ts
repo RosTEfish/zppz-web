@@ -1,4 +1,5 @@
-import { apiRequest } from "./base";
+import { API_PREFIX, apiRequest } from "./base";
+import { ApiError, errorMessage } from "./client";
 import type { components } from "./generated";
 import { ARCHIVE_CONTENT_TYPES, DEFAULT_MAX_UPLOAD_MB } from "../../../shared/contracts.ts";
 
@@ -41,6 +42,44 @@ function abortedUploadError(): DOMException {
   return new DOMException("上传已取消", "AbortError");
 }
 
+function reportUploadProgress(
+  file: File,
+  options: SubmissionUploadOptions,
+  samples: Array<{ at: number; loaded: number }>,
+  lastUiUpdate: { value: number },
+  event: ProgressEvent,
+) {
+  const now = performance.now();
+  samples.push({ at: now, loaded: event.loaded });
+  while (samples.length > 1 && samples[0]!.at < now - 3000) samples.shift();
+  if (now - lastUiUpdate.value < 250 && event.loaded < event.total) return;
+  lastUiUpdate.value = now;
+  const first = samples[0];
+  const elapsedSeconds = first ? Math.max((now - first.at) / 1000, 0.001) : 0;
+  const bytesPerSecond = first ? Math.max((event.loaded - first.loaded) / elapsedSeconds, 0) : 0;
+  const total = event.lengthComputable ? event.total : file.size;
+  const remaining = Math.max(total - event.loaded, 0);
+  options.onProgress?.({
+    phase: "uploading",
+    loaded: event.loaded,
+    total,
+    percent: total > 0 ? Math.min((event.loaded / total) * 100, 100) : 0,
+    bytesPerSecond,
+    etaSeconds: bytesPerSecond > 0 ? remaining / bytesPerSecond : null,
+  });
+}
+
+function confirmingProgress(file: File): SubmissionUploadProgress {
+  return {
+    phase: "confirming",
+    loaded: file.size,
+    total: file.size,
+    percent: 100,
+    bytesPerSecond: 0,
+    etaSeconds: null,
+  };
+}
+
 function putSubmissionFile(
   intent: SubmissionUploadIntent,
   file: File,
@@ -49,7 +88,7 @@ function putSubmissionFile(
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const samples: Array<{ at: number; loaded: number }> = [];
-    let lastUiUpdate = 0;
+    const lastUiUpdate = { value: 0 };
     let settled = false;
     const finish = (callback: () => void) => {
       if (settled) return;
@@ -65,39 +104,13 @@ function putSubmissionFile(
     xhr.timeout = 30 * 60 * 1000;
     xhr.withCredentials = intent.upload_url.startsWith("/");
     Object.entries(intent.headers).forEach(([name, value]) => xhr.setRequestHeader(name, value));
-    xhr.upload.onprogress = (event) => {
-      const now = performance.now();
-      samples.push({ at: now, loaded: event.loaded });
-      while (samples.length > 1 && samples[0]!.at < now - 3000) samples.shift();
-      if (now - lastUiUpdate < 250 && event.loaded < event.total) return;
-      lastUiUpdate = now;
-      const first = samples[0];
-      const elapsedSeconds = first ? Math.max((now - first.at) / 1000, 0.001) : 0;
-      const bytesPerSecond = first ? Math.max((event.loaded - first.loaded) / elapsedSeconds, 0) : 0;
-      const total = event.lengthComputable ? event.total : file.size;
-      const remaining = Math.max(total - event.loaded, 0);
-      options.onProgress?.({
-        phase: "uploading",
-        loaded: event.loaded,
-        total,
-        percent: total > 0 ? Math.min((event.loaded / total) * 100, 100) : 0,
-        bytesPerSecond,
-        etaSeconds: bytesPerSecond > 0 ? remaining / bytesPerSecond : null,
-      });
-    };
+    xhr.upload.onprogress = (event) => reportUploadProgress(file, options, samples, lastUiUpdate, event);
     xhr.onerror = () => finish(() => reject(new Error("对象存储上传网络中断，请检查网络后重试")));
     xhr.ontimeout = () => finish(() => reject(new Error("对象存储上传超时，请重新上传")));
     xhr.onabort = () => finish(() => reject(abortedUploadError()));
     xhr.onload = () => finish(() => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        options.onProgress?.({
-          phase: "confirming",
-          loaded: file.size,
-          total: file.size,
-          percent: 100,
-          bytesPerSecond: 0,
-          etaSeconds: null,
-        });
+        options.onProgress?.(confirmingProgress(file));
         resolve();
         return;
       }
@@ -176,4 +189,72 @@ export async function uploadSubmissionThroughIntent(
   } catch (completionError) {
     return completeOrRecover(paths, completionError);
   }
+}
+
+function readXhrPayload(xhr: XMLHttpRequest): unknown {
+  const text = xhr.responseText;
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+}
+
+/** Multipart admin chart import. Uses XHR so the browser can report upload progress. */
+export async function importAdminCharts<T>(
+  file: File,
+  options: SubmissionUploadOptions = {},
+): Promise<T> {
+  if (file.size <= 0) throw new Error("谱面压缩包不能为空");
+  if (file.size > MAX_UPLOAD_BYTES) throw new Error(`谱面压缩包不能超过 ${DEFAULT_MAX_UPLOAD_MB} MB`);
+  options.onProgress?.({
+    phase: "preparing",
+    loaded: 0,
+    total: file.size,
+    percent: 0,
+    bytesPerSecond: 0,
+    etaSeconds: null,
+  });
+  const form = new FormData();
+  form.set("file", file);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const samples: Array<{ at: number; loaded: number }> = [];
+    const lastUiUpdate = { value: 0 };
+    let settled = false;
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener("abort", abort);
+      callback();
+    };
+    const abort = () => {
+      xhr.abort();
+      finish(() => reject(abortedUploadError()));
+    };
+    xhr.open("POST", `${API_PREFIX}/admin/guess-game/charts/import`, true);
+    xhr.timeout = 30 * 60 * 1000;
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (event) => reportUploadProgress(file, options, samples, lastUiUpdate, event);
+    xhr.upload.onload = () => options.onProgress?.(confirmingProgress(file));
+    xhr.onerror = () => finish(() => reject(new Error("谱面上传网络中断，请检查网络后重试")));
+    xhr.ontimeout = () => finish(() => reject(new Error("谱面上传超时，请重新上传")));
+    xhr.onabort = () => finish(() => reject(abortedUploadError()));
+    xhr.onload = () => finish(() => {
+      const payload = readXhrPayload(xhr);
+      if (xhr.status >= 200 && xhr.status < 300) {
+        options.onProgress?.(confirmingProgress(file));
+        resolve(payload as T);
+        return;
+      }
+      reject(new ApiError(errorMessage(payload), xhr.status, payload));
+    });
+    if (options.signal?.aborted) {
+      abort();
+      return;
+    }
+    options.signal?.addEventListener("abort", abort, { once: true });
+    xhr.send(form);
+  });
 }

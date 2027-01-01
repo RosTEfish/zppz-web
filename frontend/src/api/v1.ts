@@ -1,7 +1,7 @@
 import type { components } from "./generated";
 import { apiRequest } from "./base";
 import { downloadDirect, downloadPrepared, downloadRemoteFiles } from "./downloads";
-import { uploadSubmissionThroughIntent } from "./uploads";
+import { importAdminCharts, uploadSubmissionThroughIntent } from "./uploads";
 import type { SubmissionUploadOptions } from "./uploads";
 import type { Identity } from "../identity";
 export { apiRequest } from "./base";
@@ -196,11 +196,8 @@ export const api = {
   clearDesignerGuess: (chartId: number) => apiRequest<{ message: string }>(`/guess-game/charts/${chartId}/designer-guess`, { method: "DELETE" }),
 
   adminCharts: (signal?: AbortSignal) => apiRequest<GuessChartRead[]>("/admin/guess-game/charts", { signal }),
-  importCharts: (file: File) => {
-    const form = new FormData();
-    form.set("file", file);
-    return apiRequest<{ archive_id: number; charts: GuessChartRead[] }>("/admin/guess-game/charts/import", { method: "POST", body: form });
-  },
+  importCharts: (file: File, options?: SubmissionUploadOptions) =>
+    importAdminCharts<{ archive_id: number; charts: GuessChartRead[] }>(file, options),
   updateChart: (id: number, payload: components["schemas"]["GuessChartCreate"]) => apiRequest<GuessChartRead>(`/admin/guess-game/charts/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
   deleteChart: (id: number) => apiRequest<{ message: string }>(`/admin/guess-game/charts/${id}`, { method: "DELETE" }),
   batchDeleteAdminCharts: (ids: number[]) => apiRequest<BatchDeleteResponse>("/admin/guess-game/charts/batch-delete", { method: "POST", body: JSON.stringify({ ids }) }),

@@ -19,8 +19,21 @@ import {
   type SubmissionUploadProgress,
 } from "../api/v1";
 
-type UploadStarter = (options: SubmissionUploadOptions) => Promise<SubmissionProcessingJob>;
+type UploadStarter<T> = (options: SubmissionUploadOptions) => Promise<T>;
 type DialogPhase = SubmissionUploadProgress["phase"] | "success" | "error" | "cancelled";
+
+interface UploadDialogCopy {
+  titleId: string;
+  progressAriaLabel: string;
+  uploadingTitle: string;
+  confirmingTitle: string;
+  successTitle: string;
+  preparingStatus: string;
+  uploadingStatus: string;
+  confirmingStatus: string;
+  successAlert: string;
+  cancelledMessage: string;
+}
 
 interface UploadDialogState {
   open: boolean;
@@ -40,6 +53,32 @@ const EMPTY_PROGRESS: SubmissionUploadProgress = {
   etaSeconds: null,
 };
 
+const SUBMISSION_UPLOAD_COPY: UploadDialogCopy = {
+  titleId: "submission-upload-title",
+  progressAriaLabel: "投稿上传进度",
+  uploadingTitle: "上传投稿压缩包",
+  confirmingTitle: "正在确认 R2 文件",
+  successTitle: "压缩包上传成功",
+  preparingStatus: "申请安全上传通道",
+  uploadingStatus: "浏览器 → 私有 R2",
+  confirmingStatus: "校验对象完整性",
+  successAlert: "压缩包已保存至 R2。服务器会在后台继续校验谱面，并准备在线预览和谱面下载公开包。你现在可以关闭此页面，处理结果会保留在投稿卡片中。",
+  cancelledMessage: "上传已取消，当前投稿未发生变化。",
+};
+
+const CHART_IMPORT_COPY: UploadDialogCopy = {
+  titleId: "chart-import-title",
+  progressAriaLabel: "谱面上传进度",
+  uploadingTitle: "上传谱面压缩包",
+  confirmingTitle: "正在解析谱面",
+  successTitle: "谱面导入成功",
+  preparingStatus: "准备上传",
+  uploadingStatus: "浏览器 → 服务器",
+  confirmingStatus: "服务器正在解析谱面",
+  successAlert: "谱面压缩包已导入。列表会刷新为最新结果，你可以关闭此窗口。",
+  cancelledMessage: "上传已取消，当前谱面未发生变化。",
+};
+
 function formatRate(value: number): string {
   if (value <= 0) return "正在测速";
   if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(2)} MB/s`;
@@ -55,8 +94,9 @@ function formatEta(value: number | null): string {
   return `约 ${minutes} 分 ${remainder} 秒`;
 }
 
-export function useSubmissionUploadDialog(
-  onQueued: (job: SubmissionProcessingJob) => void,
+function useArchiveUploadDialog<T>(
+  onComplete: (result: T) => void,
+  copy: UploadDialogCopy,
   onUploadIssue?: () => void,
 ) {
   const [state, setState] = useState<UploadDialogState>({
@@ -68,9 +108,9 @@ export function useSubmissionUploadDialog(
     error: "",
   });
   const controllerRef = useRef<AbortController | null>(null);
-  const retryRef = useRef<{ file: File; starter: UploadStarter } | null>(null);
+  const retryRef = useRef<{ file: File; starter: UploadStarter<T> } | null>(null);
 
-  const start = useCallback(async (file: File, starter: UploadStarter) => {
+  const start = useCallback(async (file: File, starter: UploadStarter<T>) => {
     const controller = new AbortController();
     controllerRef.current = controller;
     retryRef.current = { file, starter };
@@ -83,7 +123,7 @@ export function useSubmissionUploadDialog(
       error: "",
     });
     try {
-      const job = await starter({
+      const result = await starter({
         signal: controller.signal,
         onProgress: (progress) => {
           setState((current) => ({
@@ -94,7 +134,7 @@ export function useSubmissionUploadDialog(
         },
       });
       controllerRef.current = null;
-      onQueued(job);
+      onComplete(result);
       setState((current) => ({
         ...current,
         phase: "success",
@@ -109,10 +149,10 @@ export function useSubmissionUploadDialog(
       setState((current) => ({
         ...current,
         phase: cancelled ? "cancelled" : "error",
-        error: cancelled ? "上传已取消，当前投稿未发生变化。" : error instanceof Error ? error.message : "上传失败",
+        error: cancelled ? copy.cancelledMessage : error instanceof Error ? error.message : "上传失败",
       }));
     }
-  }, [onQueued, onUploadIssue]);
+  }, [copy.cancelledMessage, onComplete, onUploadIssue]);
 
   const cancel = useCallback(() => {
     controllerRef.current?.abort();
@@ -131,7 +171,8 @@ export function useSubmissionUploadDialog(
   return {
     start,
     dialog: (
-      <SubmissionUploadDialog
+      <ArchiveUploadDialog
+        copy={copy}
         state={state}
         onCancel={cancel}
         onRetry={retry}
@@ -141,12 +182,25 @@ export function useSubmissionUploadDialog(
   };
 }
 
-function SubmissionUploadDialog({
+export function useSubmissionUploadDialog(
+  onQueued: (job: SubmissionProcessingJob) => void,
+  onUploadIssue?: () => void,
+) {
+  return useArchiveUploadDialog(onQueued, SUBMISSION_UPLOAD_COPY, onUploadIssue);
+}
+
+export function useChartImportDialog<T>(onImported: (result: T) => void) {
+  return useArchiveUploadDialog(onImported, CHART_IMPORT_COPY);
+}
+
+function ArchiveUploadDialog({
+  copy,
   state,
   onCancel,
   onRetry,
   onClose,
 }: {
+  copy: UploadDialogCopy;
   state: UploadDialogState;
   onCancel: () => void;
   onRetry: () => void;
@@ -162,10 +216,10 @@ function SubmissionUploadDialog({
       onClose={active ? undefined : onClose}
       fullWidth
       maxWidth="sm"
-      aria-labelledby="submission-upload-title"
+      aria-labelledby={copy.titleId}
     >
       <DialogTitle
-        id="submission-upload-title"
+        id={copy.titleId}
         sx={{
           pb: 1.5,
           background: success
@@ -177,7 +231,7 @@ function SubmissionUploadDialog({
           {success ? <CheckCircle2 size={24} /> : <UploadCloud size={24} />}
           <Box>
             <Typography component="div" variant="h3">
-              {success ? "压缩包上传成功" : state.phase === "confirming" ? "正在确认 R2 文件" : "上传投稿压缩包"}
+              {success ? copy.successTitle : state.phase === "confirming" ? copy.confirmingTitle : copy.uploadingTitle}
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
               {state.fileName}
@@ -188,7 +242,7 @@ function SubmissionUploadDialog({
       <DialogContent dividers sx={{ py: 2.5 }}>
         {success ? (
           <Alert severity="success" icon={<CheckCircle2 size={20} />}>
-            压缩包已保存至 R2。服务器会在后台继续校验谱面，并准备在线预览和谱面下载公开包。你现在可以关闭此页面，处理结果会保留在投稿卡片中。
+            {copy.successAlert}
           </Alert>
         ) : state.phase === "error" || state.phase === "cancelled" ? (
           <Alert severity={state.phase === "cancelled" ? "info" : "error"}>{state.error}</Alert>
@@ -215,7 +269,7 @@ function SubmissionUploadDialog({
             >
               <Stack direction="row" sx={{ justifyContent: "space-between", alignItems: "baseline" }}>
                 <Typography variant="caption" color="text.secondary">
-                  {state.phase === "preparing" ? "申请安全上传通道" : state.phase === "confirming" ? "校验对象完整性" : "浏览器 → 私有 R2"}
+                  {state.phase === "preparing" ? copy.preparingStatus : state.phase === "confirming" ? copy.confirmingStatus : copy.uploadingStatus}
                 </Typography>
                 <Typography sx={{ fontSize: "2rem", lineHeight: 1, fontWeight: 850, fontVariantNumeric: "tabular-nums" }}>
                   {state.phase === "preparing" ? "—" : `${percent}%`}
@@ -224,7 +278,7 @@ function SubmissionUploadDialog({
               <LinearProgress
                 variant={state.phase === "preparing" || state.phase === "confirming" ? "indeterminate" : "determinate"}
                 value={state.progress.percent}
-                aria-label="投稿上传进度"
+                aria-label={copy.progressAriaLabel}
                 sx={{ mt: 1.75, height: 8, borderRadius: 99 }}
               />
             </Box>
