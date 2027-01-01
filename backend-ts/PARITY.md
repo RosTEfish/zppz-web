@@ -1,7 +1,6 @@
-# Bun backend parity status (pre-cutover)
+# Bun backend parity status
 
-Production still runs the Python backend. This file lists functional behavior
-the Bun tree already covers and what remains before a runtime switch.
+Production runs the Bun backend. This file records behavior kept from the earlier Python backend and the differences that remain.
 
 As of 2026-12-24, exact external parity with Python is not required. Cookie
 attribute order or casing, Vary token order, ETag string format, `server:
@@ -25,7 +24,7 @@ over handwritten copies of those strings.
 - Bootstrap, current event, phase schedule, guess availability, backgrounds listing
 - Contest API routes are registered as Elysia routes with path params. Request bodies, query parameters, and path parameters use Elysia TypeBox schemas.
 - Remaining contest API surface used by the frontend: song pool, draw, banlist, guess votes/comments/author guesses, archive listing and zip downloads, submissions and upload intents, swap, preview manifests and signed local assets, webhooks, SSE, admin users/phases/reset/metrics/song-pool/guess/submissions
-- Deprecated multipart `POST /api/v1/submissions`, `POST /api/v1/submissions/{id}/replace`, and `POST /api/v1/admin/submissions/{id}/replace` are served, matching the routes Python still exposes
+- Deprecated multipart `POST /api/v1/submissions`, `POST /api/v1/submissions/{id}/replace`, and `POST /api/v1/admin/submissions/{id}/replace` are served, matching the routes the earlier Python backend exposed
 - Domain events use the Python outbox topics and payloads (`sources` or `jobs`). Song-pool writes do not emit `contest.updated`, matching SQLAlchemy's watch list. Open SSE streams share one `domain_events` poller while keeping each connection's cursor, visibility filter, keepalive cadence, and session check unchanged.
 - Shared upload, download-confirmation, confirmation-phrase, track, and identity constants live in `shared/contracts.ts` and are imported by both the frontend and the Bun backend.
 - Submission worker, webhook worker, and supervisor loops
@@ -54,21 +53,18 @@ over handwritten copies of those strings.
 - Frontend install, `check:api`, lint, unit tests, build, precompress, and Playwright smoke succeed under Bun 1.5.0
 - Playwright smoke boots the Bun API through `scripts/e2e_server.sh`
 - Frontend static assets use the expected `Content-Type` values, including `.wasm` / `.json` / `.ico`.
-- The deploy workflow passes the `BACKEND_RUNTIME` Actions variable (`python` or `bun`, default `python`) to `scripts/deploy_remote.sh`. In Bun mode the script installs the pinned Bun with a checksum, installs `backend-ts` dependencies from the lockfile, writes Bun web and worker units, and checks the Bun worker processes. When the deployment installs or replaces a Bun release, a failure restores both units. Otherwise Python deployments run the same privileged commands and write the same units as before Bun support; `tests/deploy.test.ts` compares them.
+- The deploy workflow starts Bun. The script installs the pinned Bun with a checksum, installs `backend-ts` dependencies from the lockfile, writes Bun web and worker units, and checks the Bun worker processes. A failure restores both units. `tests/deploy.test.ts` covers that path.
 - The server and the worker supervisor stop cleanly on SIGTERM. Running requests get up to 10 s and workers up to 25 s.
 - `domain_events` keeps the newest 2,000 rows. The submission worker prunes it every minute; Python prunes it from open event streams.
 - Event streams end when the client disconnects, the session expires or the account is deactivated.
 
-## Live Python/Bun comparison
+## Recorded Python/Bun comparison
 
-`scripts/compare_backends.py` reruns the local comparison. It prepares a fresh
-SQLite database, copies it, and compares Python with Bun. `--self-check`
-compares two Python instances. `--media-only` compares audio duration and
-maidata formatting on local fixtures. `--thumbnails-only` compares cover
-thumbnails, including CMYK JPEG and the pixel limit. The production database
-is not copied.
+These notes are the recorded results from the earlier local comparison against
+the Python backend. The comparison script is gone with that backend. The
+production database was not copied.
 
-A rerun on this tree matched Python for the HTTP write sequence, the database
+A rerun on that tree matched Python for the HTTP write sequence, the database
 snapshot, CBR/VBR MP3, Vorbis and Opus Ogg, truncated and damaged audio, and
 the maidata cases in that script, including GBK and Shift_JIS.
 
@@ -128,11 +124,11 @@ talks to R2.
 - `BACKEND_RUNTIME=bun` was rehearsed only with stand-ins for sudo and systemd, not on a real host.
 - Webhook fingerprints, signatures and cover URLs equal the ones Python creates, so switching runtimes does not announce charts again. Callback checks are stricter than Python: carrier-grade NAT addresses (`100.64.0.0/10`) are refused too.
 - Bun sends batch ZIPs with chunked encoding because it drops `Content-Length` for JavaScript streams. The size is still in the download metadata. Single chart ZIPs keep their length.
-- Production systemd, nginx, R2, and the live database still start and serve the Python backend. Merging this branch does not change that path.
+- Production systemd starts the Bun API and workers from `backend-ts/`.
 - Protected routes use `transform` auth/role guards so 401/403 win over path, query, and body validation.
 - Banlist `published_at`/`created_at` values differ across independently prepared databases; both use naive ISO timestamps.
 - Response models are declared in the Bun OpenAPI schema/operation metadata modules instead of Elysia response validators, so handler responses are not double-validated at runtime. Request bodies, path parameters, and query parameters come directly from each route's Elysia TypeBox schemas.
-- Python pytest remains the production backend suite. Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, upload intents, the submission worker, the global draw, Stage2 swaps, zip/7z/rar safety checks, previews and downloads against a fake R2 store, server startup, route smoke, SSE shared polling, and the parity contracts above. They are not a line-by-line port of every pytest case named in the migration plan.
+- Bun tests cover auth, migrations, passwords, simai, chart migration, OpenAPI export, upload intents, the submission worker, the global draw, Stage2 swaps, zip/7z/rar safety checks, previews and downloads against a fake R2 store, server startup, route smoke, SSE shared polling, deployment, and the parity contracts above.
 - Webhook publication snapshots the first stored guess cover. Charts without a stored cover still publish `cover: null`.
 
 Cosmetic differences are intentionally not maintained: Python cookie attribute order, Vary token order, Starlette ETag formatting, Content-Disposition quoting details, multi-range `multipart/byteranges` layout, gzip level/threshold tuning, Python zip timestamps and external attributes, CMYK Pillow color matching, and FastAPI 422 `type`/`loc`/`input`/`ctx` fields were removed. The framework/library implementation is used instead.
@@ -158,7 +154,7 @@ Cosmetic differences are intentionally not maintained: Python cookie attribute o
 - Alembic revision `0006_event_phases_swaps` matches the SQL filename; the version file name is longer than the revision id.
 - Song create and update treat omitted `song_type` as `"A"`, matching FastAPI `SongCreate`.
 - Stored SQLite timestamps keep their microsecond text when read back. New `created_at` and session-expiry writes use Bun `Temporal` microseconds, matching Python's six-digit text.
-- Deprecated multipart routes and legacy 410 swap routes stay in the Bun routes and OpenAPI because the Python backend still exposes them and old clients may still call them during dual-run/rollback.
+- Deprecated multipart routes and legacy 410 swap routes stay in the Bun routes and OpenAPI because old clients may still call them.
 - Chart ZIPs use `@zip.js/zip.js` (the `jszip` dependency and test-only ZIP builder were removed). Stored media and deflated `maidata.txt` keep member order; metadata attributes are library defaults.
 - Guess single downloads return the public package and archive single downloads return the original nested package. Batch inner names use `{id}_{title}_{level}_{自选|非自选}_{file}`. Download metadata includes `file_name`, `file_size`, and `files: []`. Locally extracted submission metadata reports the generated original ZIP size.
 - File downloads set `Content-Disposition` with an ASCII fallback and `filename*`, guessed `Content-Type`, `accept-ranges`, `last-modified`, and a strong stable `etag`. Single byte ranges stream the request range without buffering the whole file and support 400/416 errors; multiple ranges are served as the full 200 response. Batch ZIPs are streaming responses and ignore `Range`.

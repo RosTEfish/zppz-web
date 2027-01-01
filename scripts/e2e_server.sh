@@ -2,8 +2,7 @@
 # Ephemeral API for Playwright smoke tests.
 # Serves frontend/dist (same path as production) from a fresh sqlite database.
 # Defaults match frontend/e2e/constants.ts. Does not read production secrets or R2.
-# Boots the Bun backend so the smoke suite exercises the pre-cutover runtime.
-# Production systemd still starts Python.
+# Boots the Bun backend that production systemd starts.
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

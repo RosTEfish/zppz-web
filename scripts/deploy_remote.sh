@@ -7,13 +7,11 @@ set -Eeuo pipefail
 SERVICE_NAME="${SERVICE_NAME:-zppz-web}"
 WORKER_SERVICE_NAME="${WORKER_SERVICE_NAME:-${SERVICE_NAME}-worker}"
 APP_PORT="${APP_PORT:-8000}"
-PYTHON_BIN="${PYTHON_BIN:-python3}"
 KEEP_RELEASES="${KEEP_RELEASES:-5}"
 WEB_CONCURRENCY="${WEB_CONCURRENCY:-1}"
-SERVER_PIP_INDEX_URL="${SERVER_PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}"
 STORAGE_CONFIG_PATH="${STORAGE_CONFIG_PATH:-}"
 OWNER_USER_CODE_B64="${OWNER_USER_CODE_B64:-}"
-BACKEND_RUNTIME="${BACKEND_RUNTIME:-python}"
+BACKEND_RUNTIME="${BACKEND_RUNTIME:-bun}"
 SERVER_NPM_REGISTRY_URL="${SERVER_NPM_REGISTRY_URL:-https://registry.npmmirror.com}"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 # Keep in step with "engines" in backend-ts/package.json and setup-bun in the workflow.
@@ -21,8 +19,8 @@ BUN_VERSION="1.5.0"
 RUN_USER="${RUN_USER:-$(id -un)}"
 RUN_GROUP="${RUN_GROUP:-$(id -gn)}"
 
-if [ "$BACKEND_RUNTIME" != "python" ] && [ "$BACKEND_RUNTIME" != "bun" ]; then
-  echo "BACKEND_RUNTIME must be python or bun." >&2
+if [ "$BACKEND_RUNTIME" != "bun" ]; then
+  echo "BACKEND_RUNTIME must be bun." >&2
   exit 1
 fi
 
@@ -42,7 +40,6 @@ app_dir="$DEPLOY_PATH"
 deploy_state_dir="$app_dir/.deploy"
 incoming_dir="$deploy_state_dir/incoming"
 releases_dir="$deploy_state_dir/releases"
-pip_cache_dir="$deploy_state_dir/pip-cache"
 archive_path="$incoming_dir/$RELEASE_NAME.tar.gz"
 release_dir="$releases_dir/$RELEASE_NAME"
 rollback_archive="$deploy_state_dir/rollback-$RELEASE_NAME.tar.gz"
@@ -57,12 +54,8 @@ worker_service_file="$SYSTEMD_UNIT_DIR/$WORKER_SERVICE_NAME.service"
 worker_unit_preexisting=0
 worker_unit_created=0
 worker_service_mode="combined"
-# Deploying Bun, or replacing an installed Bun release. Until then every step
-# below, including the rollback, is the one Python deployments always had.
-bun_involved=0
-if [ "$BACKEND_RUNTIME" = "bun" ] || grep -qs '^WorkingDirectory=.*/backend-ts$' "$service_file" "$worker_service_file"; then
-  bun_involved=1
-fi
+# Every deployment installs or replaces the Bun runtime. Rollback restores both units.
+bun_involved=1
 if systemctl cat "$WORKER_SERVICE_NAME" >/dev/null 2>&1; then
   worker_unit_preexisting=1
   worker_service_mode="separate"
@@ -371,7 +364,7 @@ fi
 # user when missing so ownership never drifts to root from ad-hoc ops.
 # Keep o+rx on the app root and static/ so nginx can traverse to aliased files
 # even when the deploy user umask is restrictive (e.g. 077).
-mkdir -p "$incoming_dir" "$releases_dir" "$pip_cache_dir" "$app_dir/logs" "$app_dir/data" "$app_dir/static"
+mkdir -p "$incoming_dir" "$releases_dir" "$app_dir/logs" "$app_dir/data" "$app_dir/static"
 chmod 755 "$app_dir" "$app_dir/static"
 if [ -f "$service_file" ]; then
   cp "$service_file" "$rollback_service_unit"
@@ -417,15 +410,7 @@ if [ -z "$STORAGE_CONFIG_PATH" ] || [ ! -f "$STORAGE_CONFIG_PATH" ]; then
   exit 1
 fi
 
-case "$SERVER_PIP_INDEX_URL" in
-  https://*) ;;
-  *)
-    echo "SERVER_PIP_INDEX_URL must be an HTTPS URL." >&2
-    exit 1
-    ;;
-esac
-
-if [ "$BACKEND_RUNTIME" = "bun" ] && [[ "$SERVER_NPM_REGISTRY_URL" != https://* ]]; then
+if [[ "$SERVER_NPM_REGISTRY_URL" != https://* ]]; then
   echo "SERVER_NPM_REGISTRY_URL must be an HTTPS URL." >&2
   exit 1
 fi
@@ -551,19 +536,15 @@ if [ -f "$release_dir/REVISION" ]; then
   echo "Deploying commit: $(cat "$release_dir/REVISION")"
 fi
 
-if [ ! -f "$release_dir/backend/app/main.py" ] || [ ! -f "$release_dir/backend/requirements.txt" ]; then
-  echo "Invalid V2 release: backend/app/main.py or backend/requirements.txt is missing." >&2
-  exit 1
-fi
 if [ -e "$release_dir/backend/zppz_v2.db" ] || [ -L "$release_dir/backend/zppz_v2.db" ]; then
   echo "Invalid V2 release: backend/zppz_v2.db must not be included in a release archive." >&2
   exit 1
 fi
-if [ "$BACKEND_RUNTIME" = "bun" ] && { [ ! -f "$release_dir/backend-ts/package.json" ] || [ ! -f "$release_dir/backend-ts/bun.lock" ]; }; then
+if [ ! -f "$release_dir/backend-ts/package.json" ] || [ ! -f "$release_dir/backend-ts/bun.lock" ]; then
   echo "Invalid V2 release: backend-ts/package.json or backend-ts/bun.lock is missing." >&2
   exit 1
 fi
-echo "Detected app kind: fastapi-v2 (runtime: $BACKEND_RUNTIME)"
+echo "Detected app kind: bun-elysia (runtime: $BACKEND_RUNTIME)"
 
 if [ ! -w "$app_dir" ]; then
   echo "Deploy user '$RUN_USER' cannot write to $app_dir." >&2
@@ -599,9 +580,7 @@ if [ -n "$unwritable_path" ]; then
   exit 1
 fi
 
-if [ "$BACKEND_RUNTIME" = "bun" ]; then
-  ensure_bun
-fi
+ensure_bun
 
 # Keep a code-only snapshot so a failed dependency install, preparation step,
 # service restart, or health check does not leave the host on a half-written
@@ -649,47 +628,16 @@ if [ -d "$app_dir/frontend/dist" ]; then
   chmod -R a+rX "$app_dir/frontend/dist"
 fi
 
-# The virtualenv is installed for both runtimes. The checks below use it, and
-# switching back to Python does not depend on a package index.
-"$PYTHON_BIN" -m venv "$venv_dir"
-
-pip_with_index() {
-  local index_url="$1"
-  shift
-  PIP_CACHE_DIR="$pip_cache_dir" "$venv_dir/bin/python" -m pip install \
-    --disable-pip-version-check --index-url "$index_url" "$@"
-}
-
-if ! pip_with_index "$SERVER_PIP_INDEX_URL" --upgrade pip; then
-  echo "Configured PyPI mirror failed while upgrading pip; retrying official PyPI." >&2
-  pip_with_index "https://pypi.org/simple" --upgrade pip
-fi
-
 mkdir -p "$app_dir/data/uploads" "$app_dir/data/assets"
-if ! pip_with_index "$SERVER_PIP_INDEX_URL" -r "$app_dir/backend/requirements.txt"; then
-  echo "Configured PyPI mirror failed while installing requirements; retrying official PyPI." >&2
-  pip_with_index "https://pypi.org/simple" -r "$app_dir/backend/requirements.txt"
-fi
-if [ "$BACKEND_RUNTIME" = "bun" ]; then
-  install_bun_dependencies
-  service_workdir="$app_dir/backend-ts"
-  # env sets the address last, because values in the environment file override Environment=.
-  service_exec="/usr/bin/env HOST=127.0.0.1 PORT=$APP_PORT $bun_bin src/server.ts"
-  worker_exec="/usr/bin/env $bun_bin src/workers/supervisor.ts"
-  submission_worker_pattern="$bun_bin src/workers/submissionWorker\.ts$"
-  webhook_worker_pattern="$bun_bin src/workers/webhookWorker\.ts$"
-  runtime_environment="Environment=BACKEND_RUNTIME=bun
+install_bun_dependencies
+service_workdir="$app_dir/backend-ts"
+# env sets the address last, because values in the environment file override Environment=.
+service_exec="/usr/bin/env HOST=127.0.0.1 PORT=$APP_PORT $bun_bin src/server.ts"
+worker_exec="/usr/bin/env $bun_bin src/workers/supervisor.ts"
+submission_worker_pattern="$bun_bin src/workers/submissionWorker\.ts$"
+webhook_worker_pattern="$bun_bin src/workers/webhookWorker\.ts$"
+runtime_environment="Environment=BACKEND_RUNTIME=bun
 Environment=ZPPZ_BUN_BIN=$bun_bin"
-else
-  "$venv_dir/bin/python" -m uvicorn --version
-  service_workdir="$app_dir/backend"
-  service_exec="$venv_dir/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port $APP_PORT --workers $WEB_CONCURRENCY --no-proxy-headers"
-  worker_exec="$venv_dir/bin/python -m app.worker_supervisor"
-  # Anchored at the command end so app.worker_supervisor is not counted.
-  submission_worker_pattern='-m app\.worker$'
-  webhook_worker_pattern="$venv_dir/bin/python -m app.webhook_worker"
-  runtime_environment="Environment=ZPPZ_PYTHON_BIN=$venv_dir/bin/python"
-fi
 
 # Run write-producing database preparation exactly once per deployment, before
 # the service master and its workers are started.
@@ -704,29 +652,16 @@ sudo -n systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
   # Match the explicit DATA_DIR override in the generated systemd service.
   export DATA_DIR="$app_dir/data"
   cd "$service_workdir"
-  if [ "$BACKEND_RUNTIME" = "bun" ]; then
-    exec </dev/null
-    "$bun_bin" src/cli/prepare.ts
-    "$bun_bin" src/cli/manage.ts worker-recover
-    "$bun_bin" src/cli/manage.ts storage-check
-    "$bun_bin" src/cli/manage.ts preview-check
-    "$bun_bin" src/cli/manage.ts worker-check
-    if [ -n "$owner_user_code" ]; then
-      "$bun_bin" src/cli/manage.ts set-owner --user-code "$owner_user_code"
-    else
-      echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
-    fi
+  exec </dev/null
+  "$bun_bin" src/cli/prepare.ts
+  "$bun_bin" src/cli/manage.ts worker-recover
+  "$bun_bin" src/cli/manage.ts storage-check
+  "$bun_bin" src/cli/manage.ts preview-check
+  "$bun_bin" src/cli/manage.ts worker-check
+  if [ -n "$owner_user_code" ]; then
+    "$bun_bin" src/cli/manage.ts set-owner --user-code "$owner_user_code"
   else
-    "$venv_dir/bin/python" -m app.prepare
-    "$venv_dir/bin/python" -m app.manage worker-recover
-    "$venv_dir/bin/python" -m app.manage storage-check
-    "$venv_dir/bin/python" -m app.manage preview-check
-    "$venv_dir/bin/python" -m app.manage worker-check
-    if [ -n "$owner_user_code" ]; then
-      "$venv_dir/bin/python" -m app.manage set-owner --user-code "$owner_user_code"
-    else
-      echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
-    fi
+    echo "OWNER_USER_CODE is empty; keeping the current owner unchanged."
   fi
 )
 
@@ -808,52 +743,46 @@ pkill -TERM -u "$RUN_USER" -f "uvicorn app.main:app" || true
 sleep 2
 pkill -KILL -u "$RUN_USER" -f "uvicorn app.main:app" || true
 
-"$venv_dir/bin/python" - <<PY || true
-import os
-import signal
-import time
-
-port_hex = format(int("$APP_PORT"), "04X")
-targets = set()
-
-for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-    try:
-        lines = open(table, encoding="utf-8").read().splitlines()[1:]
-    except OSError:
-        continue
-    for line in lines:
-        parts = line.split()
-        local_address = parts[1]
-        state = parts[3]
-        inode = parts[9]
-        if state == "0A" and local_address.rsplit(":", 1)[-1].upper() == port_hex:
-            targets.add(inode)
-
-if targets:
-    current_pid = os.getpid()
-    killed = []
-    for pid in filter(str.isdigit, os.listdir("/proc")):
-        if int(pid) == current_pid:
-            continue
-        fd_dir = f"/proc/{pid}/fd"
-        try:
-            for fd in os.listdir(fd_dir):
-                try:
-                    link = os.readlink(os.path.join(fd_dir, fd))
-                except OSError:
-                    continue
-                if link.startswith("socket:[") and link[8:-1] in targets:
-                    os.kill(int(pid), signal.SIGTERM)
-                    killed.append(pid)
-                    break
-        except (PermissionError, FileNotFoundError, ProcessLookupError):
-            continue
-    if killed:
-        print(f"Terminated stale listener(s) on port $APP_PORT: {', '.join(killed)}")
-        time.sleep(2)
-    else:
-        print("Port $APP_PORT is still occupied, but no killable process was visible to $RUN_USER.")
-PY
+# The Bun snippet reads the port from the environment, so the shell must not expand it.
+# shellcheck disable=SC2016
+ZPPZ_HEALTH_PORT="$APP_PORT" ZPPZ_RUN_USER="$RUN_USER" "$bun_bin" -e '
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
+const portHex = Number(process.env.ZPPZ_HEALTH_PORT).toString(16).toUpperCase().padStart(4, "0");
+const targets = new Set();
+for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+  let lines = [];
+  try { lines = readFileSync(table, "utf8").split("\n").slice(1); } catch { continue; }
+  for (const line of lines) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 10) continue;
+    const local = parts[1];
+    if (parts[3] === "0A" && local.slice(local.lastIndexOf(":") + 1).toUpperCase() === portHex) targets.add(parts[9]);
+  }
+}
+if (targets.size) {
+  const current = String(process.pid);
+  const killed = [];
+  for (const pid of readdirSync("/proc")) {
+    if (!/^\d+$/.test(pid) || pid === current) continue;
+    let fds = [];
+    try { fds = readdirSync(`/proc/${pid}/fd`); } catch { continue; }
+    for (const fd of fds) {
+      let link = "";
+      try { link = readlinkSync(`/proc/${pid}/fd/${fd}`); } catch { continue; }
+      if (link.startsWith("socket:[") && targets.has(link.slice(8, -1))) {
+        try { process.kill(Number(pid), "SIGTERM"); killed.push(pid); } catch {}
+        break;
+      }
+    }
+  }
+  if (killed.length) {
+    console.log(`Terminated stale listener(s) on port ${process.env.ZPPZ_HEALTH_PORT}: ${killed.join(", ")}`);
+    await Bun.sleep(2000);
+  } else {
+    console.log(`Port ${process.env.ZPPZ_HEALTH_PORT} is still occupied, but no killable process was visible to ${process.env.ZPPZ_RUN_USER}.`);
+  }
+}
+' </dev/null || true
 
 if [ "$worker_service_mode" = "separate" ]; then
   sudo -n systemctl restart "$WORKER_SERVICE_NAME"
@@ -896,30 +825,28 @@ if ! systemctl is-active --quiet "$SERVICE_NAME"; then
   exit 1
 fi
 
-if ! "$venv_dir/bin/python" - <<PY
-import time
-import urllib.request
-
-url = "http://127.0.0.1:$APP_PORT/health"
-deadline = time.monotonic() + 60
-last_error = None
-attempt = 0
-while time.monotonic() < deadline:
-    attempt += 1
-    try:
-        with urllib.request.urlopen(url, timeout=5) as response:
-            if response.status >= 400:
-                raise RuntimeError(f"health check returned HTTP {response.status}")
-        print(f"health check passed for {url} after {attempt} attempt(s)")
-        break
-    except Exception as exc:
-        last_error = exc
-        remaining = deadline - time.monotonic()
-        if remaining > 0:
-            time.sleep(min(2, remaining))
-else:
-    raise SystemExit(f"health check failed for {url} after {attempt} attempt(s): {last_error}")
-PY
+# shellcheck disable=SC2016
+if ! ZPPZ_HEALTH_PORT="$APP_PORT" "$bun_bin" -e '
+const url = `http://127.0.0.1:${process.env.ZPPZ_HEALTH_PORT}/health`;
+const deadline = Date.now() + 60000;
+let lastError = "";
+let attempt = 0;
+while (Date.now() < deadline) {
+  attempt += 1;
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (response.status >= 400) throw new Error(`health check returned HTTP ${response.status}`);
+    console.log(`health check passed for ${url} after ${attempt} attempt(s)`);
+    process.exit(0);
+  } catch (error) {
+    lastError = String(error);
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await Bun.sleep(Math.min(2000, remaining));
+  }
+}
+console.error(`health check failed for ${url} after ${attempt} attempt(s): ${lastError}`);
+process.exit(1);
+' </dev/null
 then
   systemctl --no-pager --full status "$SERVICE_NAME" >&2 || true
   journalctl -u "$SERVICE_NAME" --no-pager -n 160 >&2 || true
@@ -931,44 +858,40 @@ if ! (
   # shellcheck disable=SC1090
   source "$env_file"
   set +a
-  "$venv_dir/bin/python" - <<PY
-import os
-import time
-import urllib.request
-
-if os.environ.get("PREVIEW_ENABLED", "").lower() in {"1", "true", "yes", "on"}:
-    url = os.environ.get("PREVIEW_PLAYER_URL", "")
-    if not url:
-        raise SystemExit("PREVIEW_PLAYER_URL is empty")
-    errors = []
-    for attempt in range(1, 4):
-        request = urllib.request.Request(
-            url,
-            headers={
-                "Accept": "text/html",
-                "Range": "bytes=0-1023",
-                "User-Agent": "Mozilla/5.0 (compatible; zppz-deploy-health/1.0)",
-            },
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=15) as response:
-                if response.status >= 400:
-                    raise RuntimeError(f"preview player returned HTTP {response.status}")
-                if "text/html" not in response.headers.get("Content-Type", ""):
-                    raise RuntimeError("preview player did not return text/html")
-                response.read(1024)
-            print(f"preview player is reachable from the application host: {url}")
-            break
-        except Exception as exc:
-            errors.append(f"attempt {attempt}: {exc}")
-            if attempt < 3:
-                time.sleep(attempt * 2)
-    else:
-        raise SystemExit(
-            f"preview player could not be reached from the application host: {url}; "
-            + "; ".join(errors)
-        )
-PY
+  # shellcheck disable=SC2016
+  "$bun_bin" -e '
+const enabled = (process.env.PREVIEW_ENABLED ?? "").toLowerCase();
+if (["1", "true", "yes", "on"].includes(enabled)) {
+  const url = process.env.PREVIEW_PLAYER_URL ?? "";
+  if (!url) {
+    console.error("PREVIEW_PLAYER_URL is empty");
+    process.exit(1);
+  }
+  const errors = [];
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        headers: {
+          Accept: "text/html",
+          Range: "bytes=0-1023",
+          "User-Agent": "Mozilla/5.0 (compatible; zppz-deploy-health/1.0)",
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      if (response.status >= 400) throw new Error(`preview player returned HTTP ${response.status}`);
+      if (!(response.headers.get("Content-Type") ?? "").includes("text/html")) throw new Error("preview player did not return text/html");
+      await response.arrayBuffer();
+      console.log(`preview player is reachable from the application host: ${url}`);
+      process.exit(0);
+    } catch (error) {
+      errors.push(`attempt ${attempt}: ${error}`);
+      if (attempt < 3) await Bun.sleep(attempt * 2000);
+    }
+  }
+  console.error(`preview player could not be reached from the application host: ${url}; ${errors.join("; ")}`);
+  process.exit(1);
+}
+' </dev/null
 )
 then
   # The immutable player URL, MIME types, and CSP were already checked from the

@@ -1,10 +1,10 @@
 # ZPPZ Web
 
-这谱谱这赛事平台 V2，使用 React + Vite 前端和 Bun + Elysia 后端。生产由 systemd 在 `/opt/zppz/backend-ts` 以 Bun 运行 `src/server.ts`、`submissionWorker.ts` 和 `webhookWorker.ts`；`backend/` 保留 Python FastAPI 后端，用于回滚。
+这谱谱这赛事平台 V2，使用 React + Vite 前端和 Bun + Elysia 后端。生产由 systemd 在 `/opt/zppz/backend-ts` 以 Bun 运行 `src/server.ts`、`submissionWorker.ts` 和 `webhookWorker.ts`。
 
 ## 目录
 
-- `backend/`：FastAPI、SQLAlchemy、Alembic、业务模块和后端测试；保留用于回滚。
+- `backend/bin/`：CI 构建并随发布包带上的 Rust 谱面校验器 `zppz-chart-validate`。
 - `backend-ts/`：当前生产使用的 Bun + Elysia 后端、CLI、worker 和后端测试。
 - `shared/`：前端与 Bun 后端共享的契约常量（如 `shared/contracts.ts`）。
 - `frontend/`：React + TypeScript + Vite 前端。
@@ -34,25 +34,13 @@ bun run db:prepare             # 仅当设置了 ADMIN_SEED_PASSWORD 时才会�
 bun run start
 ```
 
-旧的 Python 后端保留用于回滚，也可以在本地运行：
-
-```bash
-cd backend
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-cp ../.env.example .env        # 修改其中的 SECRET_KEY、ADMIN_SEED_PASSWORD 等
-python -m app.prepare          # 仅当设置了 ADMIN_SEED_PASSWORD 时才会创建默认管理员
-uvicorn app.main:app --reload --port 8000
-```
-
-> Bun 后端的 `bun run db:prepare`（部署时执行 `bun src/cli/prepare.ts`）和旧 Python 后端的 `python -m app.prepare` 都用于建库/迁移并导入初始数据。默认管理员（`ADMIN_SEED_CODE`，默认 `admin`）只在设置 `ADMIN_SEED_PASSWORD` 后才会被创建；本地开发没有管理员账号时，设置该变量后对当前后端重新执行一次即可。
+> `bun run db:prepare`（部署时执行 `bun src/cli/prepare.ts`）用于建库/迁移并导入初始数据。默认管理员（`ADMIN_SEED_CODE`，默认 `admin`）只在设置 `ADMIN_SEED_PASSWORD` 后才会被创建；本地开发没有管理员账号时，设置该变量后重新执行一次即可。
 
 ## 测试
 
 ```bash
-# 后端（ruff，以及 pytest；覆盖率门槛在 backend/pyproject.toml，当前 75）
-cd backend && pip install -r requirements-dev.txt && python -m ruff check app tests alembic && python -m pytest -q --cov=app --cov-report=term-missing:skip-covered
+# 后端
+cd backend-ts && bun install && bunx tsc --noEmit && bun test
 
 # 前端（单测 + 预览播放器桥接测试）
 cd frontend && bun install && bun test
@@ -64,7 +52,7 @@ cd frontend && bun run lint && bun run build
 cd frontend && bun install && bun run build && bunx playwright install chromium && bun run test:e2e
 ```
 
-浏览器冒烟只打开首页、登录页，并用 Bun `prepare` 种下的管理员进入账号页。API 金路径仍在 `backend/tests/test_golden_paths.py`。MiaView 预览播放器不在这套测试里。
+浏览器冒烟只打开首页、登录页，并用 Bun `prepare` 种下的管理员进入账号页。MiaView 预览播放器不在这套测试里。
 
 `bun run test:e2e` 会运行 `scripts/e2e_server.sh`：在仓库根目录 `.e2e/` 里建临时 SQLite，执行 Bun `prepare`，再由 Bun 后端托管已经构建的 `frontend/dist`，默认地址是 `http://127.0.0.1:8765`。不需要生产密钥或 R2。Linux CI 用 `bunx playwright install --with-deps chromium` 安装系统依赖。生产 systemd 启动 Bun API 和 worker。
 
@@ -90,7 +78,7 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:100
 
 外部 Bot 的谱面发布/更新推送采用多接收方 Webhook；接入流程、签名和事件格式见 [Webhook 接入手册](docs/webhook-integration.md)。
 
-推送到 `main` 后，`.github/workflows/deploy.yml` 会自动完成前后端验证、构建发布包并通过 SSH 部署到服务器。Pull request 会跑同一套验证（后端 ruff、pytest 与 75% 行覆盖率门槛、Rust 测试、前端类型检查、测试、构建、包体预算，以及 Playwright 浏览器冒烟），但不会部署；部署任务直接使用这次验证产出的前端 `dist` 和谱面校验器，不再第二次编译。浏览器冒烟复用这次构建的 `frontend/dist`，并用临时 SQLite 起本地 API，不读取生产密钥。`DEPLOY_PORT` 读取 Actions Variable，未配置时使用 22。部署过程中会自动安装后端依赖、执行数据库迁移和默认数据初始化、导入当前 Ban 曲数据、同步谱面元数据与捆绑资源、检查 R2 读写权限，然后重启 systemd 服务并执行健康检查。R2 检查或健康检查失败时，流水线会尝试恢复上一版应用文件并让部署任务失败；不需要人工执行上线命令。
+推送到 `main` 后，`.github/workflows/deploy.yml` 会自动完成前后端验证、构建发布包并通过 SSH 部署到服务器。Pull request 会跑同一套验证（Bun 后端类型检查与测试、Rust 测试、前端类型检查、测试、构建、包体预算，以及 Playwright 浏览器冒烟），但不会部署；部署任务直接使用这次验证产出的前端 `dist` 和谱面校验器，不再第二次编译。浏览器冒烟复用这次构建的 `frontend/dist`，并用临时 SQLite 起本地 API，不读取生产密钥。`DEPLOY_PORT` 读取 Actions Variable，未配置时使用 22。部署过程中会自动安装后端依赖、执行数据库迁移和默认数据初始化、导入当前 Ban 曲数据、同步谱面元数据与捆绑资源、检查 R2 读写权限，然后重启 systemd 服务并执行健康检查。R2 检查或健康检查失败时，流水线会尝试恢复上一版应用文件并让部署任务失败；不需要人工执行上线命令。
 
 验证任务在 `bun run build` 之后会执行 `bun run precompress`（`frontend/scripts/precompress-dist.mjs`），给足够大的 js/css/html/svg/json/wasm/txt/map 等文件写上同级 `.gz`（gzip 级别 9）和 `.br`（Brotli 质量 11）。png、jpg、webp、avif、woff2 等已压缩格式会跳过。部署任务把带这两个旁路文件的 `frontend/dist` 打进发布包；Docker 前端镜像走同一条命令。不要加 zstd。
 
@@ -100,18 +88,18 @@ docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:100
 
 生产部署要求在 GitHub 仓库的 `Settings → Secrets and variables → Actions` 中配置：
 
-- **必填 Variables**：`R2_ACCOUNT_ID`、`R2_BUCKET_NAME`、`SERVER_PIP_INDEX_URL`。
+- **必填 Variables**：`R2_ACCOUNT_ID`、`R2_BUCKET_NAME`。
 - **必填 Secrets**：`DEPLOY_HOST`（服务器地址或 IP，不带协议和 `user@`）、`DEPLOY_USER`（SSH 登录用户名）、`DEPLOY_SSH_KEY`（SSH 私钥）、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`WEBHOOK_SIGNING_MASTER_KEY`（独立生成的高强度随机值）。
-- **可选**：Variables `OWNER_USER_CODE`、`PUBLIC_BASE_URL`、`PREVIEW_ENABLED`、`PREVIEW_PUBLIC_BUCKET_NAME`、`PREVIEW_PLAYER_ORIGIN`、`DEPLOY_PATH`、`DEPLOY_PORT`、`KEEP_RELEASES`、`BACKEND_RUNTIME`、`SERVER_NPM_REGISTRY_URL`；Secrets `PREVIEW_PUBLIC_ACCESS_KEY_ID`、`PREVIEW_PUBLIC_SECRET_ACCESS_KEY`（`PREVIEW_ENABLED=true` 时必填）、`SECRET_KEY`、`ADMIN_SEED_PASSWORD`。
+- **可选**：Variables `OWNER_USER_CODE`、`PUBLIC_BASE_URL`、`PREVIEW_ENABLED`、`PREVIEW_PUBLIC_BUCKET_NAME`、`PREVIEW_PLAYER_ORIGIN`、`DEPLOY_PATH`、`DEPLOY_PORT`、`KEEP_RELEASES`、`SERVER_NPM_REGISTRY_URL`；Secrets `PREVIEW_PUBLIC_ACCESS_KEY_ID`、`PREVIEW_PUBLIC_SECRET_ACCESS_KEY`（`PREVIEW_ENABLED=true` 时必填）、`SECRET_KEY`、`ADMIN_SEED_PASSWORD`。
 
 说明：
 
-- `SECRET_KEY`、`ADMIN_SEED_PASSWORD` 为可选项。首次部署时服务器会为 `SECRET_KEY` 自动生成随机值；设置了 `ADMIN_SEED_PASSWORD` 时，Bun 部署执行的 `bun src/cli/prepare.ts`（本地为 `bun run db:prepare`）会创建默认管理员账号，回滚到 Python 时则由 `python -m app.prepare` 创建。**强烈建议**配置 `SECRET_KEY` 为固定随机值，避免每次重建服务器时密钥漂移。
+- `SECRET_KEY`、`ADMIN_SEED_PASSWORD` 为可选项。首次部署时服务器会为 `SECRET_KEY` 自动生成随机值；设置了 `ADMIN_SEED_PASSWORD` 时，部署执行的 `bun src/cli/prepare.ts`（本地为 `bun run db:prepare`）会创建默认管理员账号。**强烈建议**配置 `SECRET_KEY` 为固定随机值，避免每次重建服务器时密钥漂移。
 - `PREVIEW_ENABLED=true` 时，流水线会要求 `PREVIEW_PUBLIC_BUCKET_NAME`、`PREVIEW_PLAYER_ORIGIN`、`PREVIEW_PUBLIC_ACCESS_KEY_ID`、`PREVIEW_PUBLIC_SECRET_ACCESS_KEY`，并把公开预览播放器发布到 R2。
 
-`SERVER_PIP_INDEX_URL` 建议设为 `https://pypi.tuna.tsinghua.edu.cn/simple`。远程服务器升级 pip 和安装依赖时会先使用该镜像；失败后自动完整重试官方 `https://pypi.org/simple`。GitHub Actions 自身的验证仍使用官方 PyPI 源。前端依赖由 Bun 安装。
+前端和后端依赖都由 Bun 安装。
 
-`BACKEND_RUNTIME` 决定生产启动哪个后端：GitHub Actions 部署任务在未配置该变量时默认使用 `bun`（`vars.BACKEND_RUNTIME || 'bun'`）；`scripts/deploy_remote.sh` 单独直接运行且未设置该变量时仍默认 `python`。设为 `python` 再部署一次即可切回保留的 Python 后端。Bun 部署会在 `$DEPLOY_PATH/.deploy` 里安装校验过的固定版本 Bun，安装 `backend-ts` 依赖，并把 Web 和 worker 单元改为 Bun：工作目录为 `$DEPLOY_PATH/backend-ts`（默认 `/opt/zppz/backend-ts`），Web 运行 `bun src/server.ts`，worker 为 `submissionWorker.ts` 和 `webhookWorker.ts`，健康检查访问 `/health`。开关只认这个变量，服务器 `.env` 里的同名行会被部署脚本删除。部署或替换 Bun 版本失败时，Web 和 worker 单元会一起恢复到上一版；纯 Python 部署的命令、单元文件和回滚步骤与引入 Bun 之前相同。`SERVER_NPM_REGISTRY_URL` 只在 `bun` 模式下使用，默认 `https://registry.npmmirror.com`，失败后重试 `https://registry.npmjs.org`。
+部署始终启动 Bun 后端。`scripts/deploy_remote.sh` 会在 `$DEPLOY_PATH/.deploy` 里安装校验过的固定版本 Bun，安装 `backend-ts` 依赖，并把 Web 和 worker 单元写成 Bun：工作目录为 `$DEPLOY_PATH/backend-ts`（默认 `/opt/zppz/backend-ts`），Web 运行 `bun src/server.ts`，worker 为 `submissionWorker.ts` 和 `webhookWorker.ts`，健康检查访问 `/health`。服务器 `.env` 里的 `BACKEND_RUNTIME` 行会被部署脚本删除。部署失败时，Web 和 worker 单元会一起恢复到上一版。`SERVER_NPM_REGISTRY_URL` 默认 `https://registry.npmmirror.com`，失败后重试 `https://registry.npmjs.org`。
 
 `OWNER_USER_CODE` 填写网站登录使用的账号 ID（`user_code`），而不是昵称、QQ 号或 GitHub 用户名。目标账号必须已经注册并处于启用状态；配置后，每次部署都会把该账号同步为唯一 Owner，并把原 Owner 保留为管理员。变量为空或未配置时，部署不会修改现有 Owner；变量非空但账号无效时，部署会失败并保留原 Owner。
 
@@ -171,13 +159,6 @@ bun src/cli/manage.ts migrate-extracted-charts --dry-run
 bun src/cli/manage.ts migrate-extracted-charts
 ```
 
-回滚到 Python 后端后对应命令为：
-
-```bash
-./.venv/bin/python -m app.manage migrate-extracted-charts --dry-run
-./.venv/bin/python -m app.manage migrate-extracted-charts
-```
-
 该命令可重复执行。它会先写入并校验解压文件，只有校验通过后才删除对应的原始压缩包、公开包和预览副本。失败或中断时会保留尚未完成迁移的源文件。可用 `--limit` 和 `--event-id` 分批处理。不要在未确认的生产窗口里直接跑全量迁移。
 
 可在服务器应用目录手工验证当前配置：
@@ -188,15 +169,6 @@ set -a
 set +a
 cd backend-ts
 bun src/cli/manage.ts storage-check
-```
-
-回滚后的 Python 后端对应命令为：
-
-```bash
-set -a
-. ./.env
-set +a
-./.venv/bin/python -m app.manage storage-check
 ```
 
 更多说明见 `REFACTOR_V2.md`。

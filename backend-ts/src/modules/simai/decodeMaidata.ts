@@ -1,8 +1,7 @@
 /**
  * Decode maidata.txt the way Python's utf-8-sig, utf-8, shift_jis, gbk order does.
  * The binary codec tables are generated from Python's `shift_jis` and `gbk` codecs
- * (see `scripts/compare_backends.py` for cross-backend fixtures) because TextDecoder's
- * accepted byte boundaries differ from Python's error handling.
+ * because TextDecoder's accepted byte boundaries differ from Python's error handling.
  */
 
 import { readFileSync } from "node:fs";

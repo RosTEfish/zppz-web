@@ -72,7 +72,7 @@ URL 推导 `renderer_url`（`…/renderer/index.html`）；也可选设置
 提交。版本前缀是 immutable 的：同版本已发布时不会覆盖旧对象；若 pin 文件与
 R2 哈希不一致，发布脚本会报错提醒 bump，避免线上继续用旧构建。
 
-部署脚本执行 `python -m app.prepare`、重启服务并检查 API 与播放器。失败时
+部署脚本执行 `bun src/cli/prepare.ts`、重启服务并检查 API 与播放器。失败时
 代码和旧预览环境变量一起恢复。公共 R2 历史版本不会由部署流程删除，因此
 至少保留最近五个版本的要求由“不自动删除”满足。
 

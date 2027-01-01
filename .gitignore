@@ -23,7 +23,6 @@ ENV/
 *.sqlite
 *.sqlite3
 uploads/
-backend/data/
 backend-ts/data/
 backend-ts/node_modules/
 logs/

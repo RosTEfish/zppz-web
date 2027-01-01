@@ -1,2 +1,0 @@
-"""ZPPZ FastAPI application package."""
-
