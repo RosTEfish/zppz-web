@@ -53,7 +53,7 @@ describe("AdminSubmissions", () => {
     });
     let clickCount = 0;
     let clickedHref = "";
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() {
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click(this: HTMLAnchorElement) {
       clickCount += 1;
       clickedHref = this.getAttribute("href") || "";
     });

@@ -126,7 +126,7 @@ function BanSearchPanel() {
     setError("");
     try {
       const response = await api.searchBan(title, artist);
-      setResults(response.items);
+      setResults(response.items ?? null);
     } catch (err) {
       setResults(null);
       setError(err instanceof Error ? err.message : "搜索失败");

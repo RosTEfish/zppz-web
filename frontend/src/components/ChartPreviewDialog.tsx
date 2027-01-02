@@ -233,7 +233,7 @@ export function ChartPreviewStage({
             : await api.guessPreviewManifest(sourceId, controller.signal);
         if (controller.signal.aborted) return;
         setManifest(next);
-        setSelectedSlot((current) => current ?? next.selected_level_slot ?? next.levels[0]?.slot ?? null);
+        setSelectedSlot((current) => current ?? next.selected_level_slot ?? next.levels?.[0]?.slot ?? null);
         if (next.status === "processing" && attempts < PREVIEW_POLL_MAX_ATTEMPTS) {
           attempts += 1;
           setPhase("preparing");
@@ -622,11 +622,11 @@ export function ChartPreviewStage({
           退出预览并释放播放器
         </Button>
       ) : null}
-      {Boolean(manifest?.levels.length) && (manifest?.levels.length ?? 0) > 1 && source === "submission" ? (
+      {(manifest?.levels?.length ?? 0) > 1 && source === "submission" ? (
         <FormControl size="small" sx={{ width: 210 }}>
           <InputLabel>预览难度</InputLabel>
           <Select value={selectedSlot ?? ""} label="预览难度" onChange={(event) => setSelectedSlot(Number(event.target.value))}>
-            {manifest.levels.map((level) => <MenuItem key={level.slot} value={level.slot}>槽位 {level.slot} · {level.level}</MenuItem>)}
+            {(manifest?.levels ?? []).map((level) => <MenuItem key={level.slot} value={level.slot}>槽位 {level.slot} · {level.level}</MenuItem>)}
           </Select>
         </FormControl>
       ) : null}

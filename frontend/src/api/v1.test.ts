@@ -365,7 +365,7 @@ describe("v1 API helpers", () => {
     }), { status: 200, headers: { "content-type": "application/json" } })));
     let clickedHref = "";
     let clickedName = "";
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() {
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click(this: HTMLAnchorElement) {
       clickedHref = this.getAttribute("href") || "";
       clickedName = this.download;
     });
@@ -387,7 +387,7 @@ describe("v1 API helpers", () => {
       file_size: 1024,
     }), { status: 200, headers: { "content-type": "application/json" } })));
     let clickedHref = "";
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() {
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click(this: HTMLAnchorElement) {
       clickedHref = this.getAttribute("href") || "";
       const token = new URL(this.href).searchParams.get("download_token");
       document.cookie = `zppz_download_${token}=1; Path=/; SameSite=Lax`;
@@ -417,7 +417,7 @@ describe("v1 API helpers", () => {
     let clickedName = "";
     URL.createObjectURL = () => "blob:charts";
     URL.revokeObjectURL = () => {};
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() {
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click(this: HTMLAnchorElement) {
       clickedName = this.download;
     });
 
