@@ -101,12 +101,13 @@ function ArchiveDetailDialog({
   const [downloading, setDownloading] = useState(false);
 
   if (!chart) return null;
+  const selectedChart = chart;
 
   async function download() {
     setDownloading(true);
     setError("");
     try {
-      await api.downloadArchiveChart(chart.id);
+      await api.downloadArchiveChart(selectedChart.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "下载失败");
     } finally {

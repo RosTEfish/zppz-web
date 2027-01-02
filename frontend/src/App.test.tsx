@@ -22,8 +22,8 @@ const eventPayload = {
 const phasesPayload = {
   event_id: 1,
   phase_mode: "auto",
-  manual_phase: null,
-  active_phase: "registration",
+  manual_phase: null as string | null,
+  active_phase: "registration" as string | null,
   timezone: "Asia/Shanghai",
   server_time: "2026-07-03T00:00:00",
   next_transition_at: null,
@@ -316,7 +316,7 @@ describe("Material application shell", () => {
     const metadata = new Promise<Response>((resolve) => { resolveMetadata = resolve; });
     mockApi((path) => path.includes("/guess-game/charts/download-metadata") ? metadata : undefined);
     let clickedHref = "";
-    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click() {
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function click(this: HTMLAnchorElement) {
       clickedHref = this.getAttribute("href") || "";
     });
 
@@ -795,7 +795,7 @@ describe("Material application shell", () => {
     const assignments = songs.map((song, index) => ({ id: 31 + index, assigned_to: participant, song, created_at: "2026-07-04T00:00:00", status: "active", draw_kind: "initial", replaces_assignment_id: null }));
     const phases = { ...phasesPayload, phase_mode: "manual", manual_phase: "submission_2", active_phase: "submission_2", capabilities: { song_pool_edit: false, submission: true, swap: true, normal_submission_public: false, author_guess: false, quality_vote: false } };
     const round = { id: 1, status: "open", round_kind: "continuous", starts_at: "2026-07-04T00:00:00", ends_at: "2026-07-05T00:00:00", roll_count: 0, finalized_at: null };
-    let currentSwap = { is_open: true, active_phase: "submission_2" as const, round, assignments: assignments.map((assignment) => ({ ...assignment, selected: false, can_swap: true, has_submission: false })), last_roll: null };
+    let currentSwap: { is_open: boolean; active_phase: "submission_2"; round: typeof round; assignments: Array<(typeof assignments)[number] & { selected: boolean; can_swap: boolean; has_submission: boolean }>; last_roll: unknown } = { is_open: true, active_phase: "submission_2", round, assignments: assignments.map((assignment) => ({ ...assignment, selected: false, can_swap: true, has_submission: false })), last_roll: null };
     const rollBodies: { assignment_ids: number[]; mode?: string }[] = [];
     mockApi(async (path, init) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload(eventPayload, participant, { phases }));
@@ -836,7 +836,7 @@ describe("Material application shell", () => {
     const assignments = songs.map((song, index) => ({ id: 31 + index, assigned_to: participant, song, created_at: "2026-07-04T00:00:00", status: "active", draw_kind: "initial", replaces_assignment_id: null }));
     const phases = { ...phasesPayload, phase_mode: "manual", manual_phase: "submission_2", active_phase: "submission_2", capabilities: { song_pool_edit: false, submission: true, swap: true, normal_submission_public: false, author_guess: false, quality_vote: false } };
     const round = { id: 1, status: "open", round_kind: "continuous", starts_at: "2026-07-04T00:00:00", ends_at: "2026-07-05T00:00:00", roll_count: 0, finalized_at: null };
-    let currentSwap = { is_open: true, active_phase: "submission_2" as const, round, assignments: assignments.map((assignment) => ({ ...assignment, selected: false, can_swap: true, has_submission: false })), last_roll: null };
+    let currentSwap: { is_open: boolean; active_phase: "submission_2"; round: typeof round; assignments: Array<(typeof assignments)[number] & { selected: boolean; can_swap: boolean; has_submission: boolean }>; last_roll: unknown } = { is_open: true, active_phase: "submission_2", round, assignments: assignments.map((assignment) => ({ ...assignment, selected: false, can_swap: true, has_submission: false })), last_roll: null };
     const rollBodies: { assignment_ids: number[]; mode?: string }[] = [];
     mockApi(async (path, init) => {
       if (path.endsWith("/bootstrap")) return json(bootstrapPayload(eventPayload, participant, { phases }));

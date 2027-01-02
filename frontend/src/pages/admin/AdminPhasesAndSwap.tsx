@@ -44,6 +44,7 @@ export default function AdminPhasesAndSwap() {
   };
 
   async function save(nextForm = form) {
+    if (!nextForm) return;
     const partial = nextForm.phases.find((item) => Boolean(item.starts_at) !== Boolean(item.ends_at));
     if (partial) {
       setError(`${PHASE_LABELS[partial.phase]}需要同时填写开始和结束时间`);

@@ -239,17 +239,18 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
   }, [chart?.id]);
 
   if (!chart) return null;
-  const isJ = chart.lane === "j";
-  const isExhibition = chart.source_submission_type === "exhibition" || chart.lane === "exhibition";
+  const selectedChart = chart;
+  const isJ = selectedChart.lane === "j";
+  const isExhibition = selectedChart.source_submission_type === "exhibition" || selectedChart.lane === "exhibition";
   const candidates = designerGuesses?.candidates ?? EMPTY_DESIGNER_CANDIDATES;
   const canGuess = designerGuesses?.can_guess ?? false;
   const emptyLabel = canGuess ? (candidates.length ? "未选择" : "暂无谱师候选") : "当前不可竞猜";
-  const loveSelected = chart.my_votes.includes("love");
-  const loveQuotaExhausted = !loveSelected && voteQuota !== null && voteQuota[chart.love_vote_bucket]?.remaining <= 0;
+  const loveSelected = selectedChart.my_votes.includes("love");
+  const loveQuotaExhausted = !loveSelected && voteQuota !== null && voteQuota[selectedChart.love_vote_bucket]?.remaining <= 0;
 
   async function download() {
     try {
-      await api.downloadChart(chart.id);
+      await api.downloadChart(selectedChart.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "下载失败");
       throw reason;
@@ -257,19 +258,19 @@ function GuessDetailDialog({ chart, designerGuesses, candidateLabels, voteQuota,
   }
 
   async function toggleVote(type: "love" | "funny") {
-    const selected = chart.my_votes.includes(type);
-    const result = selected ? await api.unvote(chart.id, type) : await api.vote(chart.id, type);
+    const selected = selectedChart.my_votes.includes(type);
+    const result = selected ? await api.unvote(selectedChart.id, type) : await api.vote(selectedChart.id, type);
     if (result.love_vote_quota) onQuotaChanged(result.love_vote_quota);
-    const myVotes = result.my_votes ?? (selected ? chart.my_votes.filter((item) => item !== type) : [...chart.my_votes, type]);
+    const myVotes = result.my_votes ?? (selected ? selectedChart.my_votes.filter((item) => item !== type) : [...selectedChart.my_votes, type]);
     onChanged({
-      ...chart,
+      ...selectedChart,
       my_votes: myVotes,
     });
   }
 
   async function sendComment() {
     if (!comment.trim()) return;
-    const created = await api.createComment(chart.id, comment.trim());
+    const created = await api.createComment(selectedChart.id, comment.trim());
     setComments((current) => [created, ...current]);
     setComment("");
   }

@@ -67,13 +67,14 @@ export function BanCheckPanel({ state, compact = false }: { state: BanCheckState
   if (state.error) return <Alert severity="warning" sx={{ py: compact ? 0.25 : 0.75 }}>{state.error}，保存时后端仍会再次校验。</Alert>;
   if (!state.result) return null;
   const copy = statusCopy(state.result.status);
+  const matches = state.result.matches ?? [];
   return (
     <Alert severity={copy.severity} sx={{ py: compact ? 0.5 : 1 }}>
       <Stack spacing={0.75}>
         <Typography variant="body2" sx={{ fontWeight: 750 }}>{copy.title}</Typography>
-        {state.result.matches.length ? (
+        {matches.length ? (
           <Stack spacing={0.75}>
-            {state.result.matches.map((match) => (
+            {matches.map((match) => (
               <Box key={`${match.entry_id}-${match.match_type}`} sx={{ minWidth: 0 }}>
                 <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>
                   《{match.title}》 · {match.artist} · {match.round}
